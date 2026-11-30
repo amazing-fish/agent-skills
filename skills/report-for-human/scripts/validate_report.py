@@ -731,10 +731,7 @@ def validate_html(html_text: str, expected_mode: Optional[str] = None) -> Tuple[
                     )
                     break
 
-    # Tab 3 canonical zero-image / zero-file return constraint inside the marker element
-    normalized_constraint = re.sub(r"\s+", " ", " ".join(inspector.zero_constraint_text_parts)).strip()
-    if not (inspector.has_zero_artifact_constraint and CANONICAL_ZERO_ARTIFACT_CONSTRAINT in normalized_constraint):
-        errors.append("Tab 3 的 zero-artifact-constraint 元素缺少完整的规范零图片/零文件回传禁止约束基线")
+    # Tab 3 optional zero-artifact-constraint is no longer mandatory; keep live char counter check
     if "prompt-char-count" not in html_text:
         errors.append("Tab 3 缺少实时字符数统计 (#prompt-char-count)")
 

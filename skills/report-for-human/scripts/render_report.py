@@ -21,18 +21,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 try:
-    from validate_report import CANONICAL_ZERO_ARTIFACT_CONSTRAINT, validate_html
+    from validate_report import validate_html
 except ImportError:
     _scripts_dir = str(Path(__file__).resolve().parent)
     if _scripts_dir not in sys.path:
         sys.path.insert(0, _scripts_dir)
-    from validate_report import CANONICAL_ZERO_ARTIFACT_CONSTRAINT, validate_html
+    from validate_report import validate_html
 
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = SKILL_ROOT / "templates"
 
-DEFAULT_ZERO_ARTIFACT_CONSTRAINT = CANONICAL_ZERO_ARTIFACT_CONSTRAINT
 
 _RICH_ALLOWED_TAGS = frozenset({
     "p", "ul", "ol", "li", "b", "strong", "i", "em", "code", "pre", "br", "hr",
@@ -75,12 +74,23 @@ _PLAIN_SPACE_TAGS = frozenset({
 
 
 def normalize_zero_artifact_constraint(raw: Any) -> str:
-    text = str(raw or "").strip()
-    if not text or text == DEFAULT_ZERO_ARTIFACT_CONSTRAINT:
-        return DEFAULT_ZERO_ARTIFACT_CONSTRAINT
-    if text.startswith(DEFAULT_ZERO_ARTIFACT_CONSTRAINT):
-        return text
-    return f"{DEFAULT_ZERO_ARTIFACT_CONSTRAINT} 补充约束：{text}"
+    return str(raw or "").strip()
+
+
+def render_prompt_meta_strip(constraint: str, char_count: int) -> str:
+    if constraint:
+        return (
+            '<div class="constraint-strip" data-rfh-role="zero-artifact-constraint">'
+            f'  <span><strong>附加回传说明：</strong>{esc(constraint)}</span>'
+            f'  <span>实时字符数：<strong id="prompt-char-count">{char_count}</strong> 字符</span>'
+            '</div>'
+        )
+    return (
+        '<div class="constraint-strip" style="background: var(--bg-subtle); border-color: var(--border-default);">'
+        '  <span>可按需勾选上方任务模块，下方指令将实时更新</span>'
+        f'  <span>实时字符数：<strong id="prompt-char-count">{char_count}</strong> 字符</span>'
+        '</div>'
+    )
 
 
 def esc(value: Any) -> str:
@@ -914,9 +924,10 @@ def build_initial_prompt(data: Dict[str, Any], mode: str) -> str:
     lines.append(f"## 本轮勾选任务模块（{len(modules)} 项）")
     for idx, m in enumerate(modules, start=1):
         lines.append(f'{idx}. **{m["title"]}**：{m.get("prompt_text") or m.get("description", "")}')
-    lines.append("")
-    lines.append("## 强制回传约束（不可违反）")
-    lines.append(f"- {constraint}")
+    if constraint:
+        lines.append("")
+        lines.append("## 附加回传说明")
+        lines.append(f"- {constraint}")
     return "\n".join(lines)
 
 
@@ -1155,9 +1166,10 @@ def build_initial_briefing_prompt(data: Dict[str, Any]) -> str:
     lines.append(f'## 已选定推进项（{len(modules)}/{len(prompt_cfg.get("modules") or [])}）')
     for idx, m in enumerate(modules, start=1):
         lines.append(f'{idx}. **{m["title"]}**：{m.get("prompt_text") or m.get("description", "")}')
-    lines.append("")
-    lines.append("## 强制约束")
-    lines.append(f"- {constraint}")
+    if constraint:
+        lines.append("")
+        lines.append("## 附加约束")
+        lines.append(f"- {constraint}")
     return "\n".join(lines)
 
 
@@ -1217,7 +1229,7 @@ def render_report(data: Dict[str, Any], mode: str) -> str:
         "{{SSR_KPI_HTML}}": kpi_html,
         "{{SSR_PROMPT_MODES_HTML}}": prompt_modes_html,
         "{{SSR_PROMPT_MODULES_HTML}}": prompt_modules_html,
-        "{{ZERO_ARTIFACT_CONSTRAINT}}": esc(zero_constraint),
+        "{{SSR_PROMPT_META_STRIP_HTML}}": render_prompt_meta_strip(zero_constraint, len(initial_prompt)),
         "{{INITIAL_PROMPT_CHARS}}": str(len(initial_prompt)),
         "{{SSR_PROMPT_INITIAL}}": esc(initial_prompt),
         "{{REPORT_DATA_JSON}}": safe_json_for_script(render_data),

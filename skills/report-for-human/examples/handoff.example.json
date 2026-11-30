@@ -171,7 +171,6 @@
     "target_machine": "内网工作机",
     "default_mode": "full_handoff",
     "preamble": "云端机已完成 Wave-3 批准项落盘，远端 origin/main 已更新至 c4e91f0b（合入 #101/#102/#103，#104 继续守护）。",
-    "zero_artifact_constraint": "额外严禁外传原始 UI 树 JSON、设备序列号、明文凭据或关键命令原始附件。",
     "modes": [
       {
         "id": "full_handoff",
