@@ -1338,8 +1338,6 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         self.assertIn("```python\nx = 1\nprint(x)\n```", md)
         self.assertNotIn("- 1\n- 2", md)
 
-
-
     def test_cli_usage_error_emits_failure_json(self):
         module = _load_fetch_module()
         buffer = io.BytesIO()
@@ -1435,6 +1433,118 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         with self.assertRaises(module.FetchError) as raised:
             module.MarkdownConverter({})._render_table(table)
         self.assertEqual("PARSE_FAILED", raised.exception.code)
+
+    def test_list_item_hard_breaks_preserved_and_trailing_br_dropped(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+        root = Node(
+            "div",
+            children=[
+                Node(
+                    "ul",
+                    children=[
+                        Node("li", text="first", children=[Node("br", tail="second")]),
+                        Node("li", children=[Node("p", text="a", children=[Node("br", tail="b")])]),
+                        Node("li", text="trailing", children=[Node("br")]),
+                        Node("li", text="next"),
+                    ],
+                )
+            ],
+        )
+        rendered = module.MarkdownConverter({}).convert(root)
+        self.assertEqual(
+            "- first  \n  second\n- a  \n  b\n- trailing\n- next",
+            rendered,
+        )
+
+    def test_blockquote_collapses_blank_lines_and_drops_trailing_br(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+        root = Node(
+            "div",
+            children=[
+                Node(
+                    "blockquote",
+                    children=[
+                        Node("p", text="first"),
+                        Node("p", text="second", children=[Node("br")]),
+                    ],
+                )
+            ],
+        )
+        rendered = module.MarkdownConverter({}).convert(root)
+        self.assertEqual("> first\n>\n> second", rendered)
+
+    def test_heading_collapses_br_to_single_line_atx(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+        root = Node(
+            "div",
+            children=[Node("h2", text="Part 1", children=[Node("br", tail="Subtitle")])],
+        )
+        rendered = module.MarkdownConverter({}).convert(root)
+        self.assertEqual("## Part 1 Subtitle", rendered)
+
+    def test_extract_timestamp_supports_unquoted_var_ct(self):
+        module = _load_fetch_module()
+        self.assertEqual(1785311401, module._extract_timestamp("var ct = 1785311401;"))
+
+    def test_run_closes_session_when_parse_fails(self):
+        module = _load_fetch_module()
+        closed = []
+
+        class FakeSession:
+            def close(self):
+                closed.append(True)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "out"
+            args = module.parse_args(
+                ["https://mp.weixin.qq.com/s/test_close", "--out", str(out_dir)]
+            )
+            with (
+                mock.patch.object(module, "make_session", return_value=FakeSession()),
+                mock.patch.object(module, "fetch_html", return_value=b"<html></html>"),
+                mock.patch.object(
+                    module,
+                    "parse_article",
+                    side_effect=module.FetchError("EMPTY_CONTENT", "empty"),
+                ),
+            ):
+                with self.assertRaises(module.FetchError) as raised:
+                    module.run(args)
+            self.assertEqual("EMPTY_CONTENT", raised.exception.code)
+            self.assertEqual([True], closed)
 
 
 if __name__ == "__main__":

@@ -522,7 +522,7 @@ def _extract_account(source: str, document: Any | None = None) -> str:
 
 def _extract_timestamp(source: str) -> int | None:
     for pattern in (
-        r"\bvar\s+ct\s*=\s*[\"'](\d{9,12})[\"']",
+        r"\bvar\s+ct\s*=\s*[\"']?(\d{9,12})[\"']?",
         r"\bcreate_time\s*[:=]\s*JsDecode\(\s*[\"'](\d{9,12})[\"']\s*\)",
         r"[\"']?create_time[\"']?\s*[:=]\s*[\"']?(\d{9,12})[\"']?",
     ):
@@ -796,7 +796,12 @@ class MarkdownConverter:
         stripped = content.strip()
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             level = int(tag[1])
-            return f"\n\n{'#' * level} {stripped}\n\n" if stripped else ""
+            heading_text = re.sub(
+                r"\s+",
+                " ",
+                stripped.replace("\ue000BR\ue001", " "),
+            ).strip()
+            return f"\n\n{'#' * level} {heading_text}\n\n" if heading_text else ""
         if tag == "p":
             return f"\n\n{stripped}\n\n" if stripped else "\n\n"
         if tag in BLOCK_TAGS:
@@ -808,7 +813,7 @@ class MarkdownConverter:
         if tag in {"del", "s", "strike"}:
             return _wrap_inline(content, "~~", "~~")
         if tag == "blockquote":
-            normalized_quote = stripped.replace("\ue000BR\ue001", "\ue000HARDBR\ue001\n")
+            normalized_quote = self._cleanup(stripped, finalize_breaks=False)
             lines = normalized_quote.splitlines()
             quoted = "\n".join(f"> {line}" if line else ">" for line in lines)
             return f"\n\n{quoted}\n\n" if quoted else ""
@@ -941,7 +946,7 @@ class MarkdownConverter:
                     inline_parts.append(self._render_node(child))
                 inline_parts.append(_plain_text(child.tail))
             flush_inline()
-            body = self._cleanup("".join(body_parts)).strip()
+            body = self._cleanup("".join(body_parts), finalize_breaks=False).strip()
             if ordered:
                 item_number = _integer_attribute(item, "value", next_number)
                 marker = f"{item_number}. "
@@ -993,7 +998,7 @@ class MarkdownConverter:
         rendered_lines = "\n".join(lines)
         return f"\n\n{rendered_lines}\n\n"
 
-    def _cleanup(self, markdown: str) -> str:
+    def _cleanup(self, markdown: str, *, finalize_breaks: bool = True) -> str:
         markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
         markdown = markdown.replace("\ue000BR\ue001", "\ue000HARDBR\ue001\n")
         cleaned: list[str] = []
@@ -1047,6 +1052,7 @@ class MarkdownConverter:
             blank = False
 
         finalized: list[str] = []
+        break_suffix = "  " if finalize_breaks else "\ue000HARDBR\ue001"
         total = len(cleaned)
         for idx, line in enumerate(cleaned):
             if "\ue000HARDBR\ue001" in line:
@@ -1056,7 +1062,7 @@ class MarkdownConverter:
                 )
                 core = line.replace("\ue000HARDBR\ue001", "").rstrip()
                 if core and core != ">" and has_next_content:
-                    finalized.append(core + "  ")
+                    finalized.append(core + break_suffix)
                 elif core:
                     finalized.append(core)
                 elif finalized and finalized[-1] != "":
@@ -1310,66 +1316,67 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     session: requests.Session | None = None
-    if cache_hit:
-        try:
-            raw_html = raw_html_path.read_bytes()
-        except OSError as exc:
-            raise FetchError("PARSE_FAILED", f"Could not read cached HTML: {exc}") from exc
-    else:
-        session = make_session()
-        raw_html = fetch_html(session, original_url)
-
-    article = parse_article(raw_html, original_url)
-    if not cache_hit:
-        try:
-            if os.path.lexists(markdown_path):
-                markdown_path.unlink()
-            invalidate_asset_cache(output_dir)
-            atomic_write_bytes(raw_html_path, raw_html)
-        except OSError as exc:
-            raise FetchError(
-                "PARSE_FAILED",
-                f"Could not publish refreshed article cache: {exc}",
-            ) from exc
-
-    assets_dir: Path | None = None
-    asset_map: dict[str, str] = {}
-    warnings: list[str] = []
-    if args.assets:
-        assets_dir = output_dir / "assets"
-        if session is None:
-            session = make_session()
-        asset_map, warnings = download_assets(
-            session,
-            article.image_urls,
-            assets_dir,
-            reuse_existing=cache_hit,
-        )
-
-    result = build_success(
-        url=original_url,
-        sn=sn,
-        article=article,
-        markdown_path=markdown_path,
-        raw_html_path=raw_html_path,
-        assets_dir=assets_dir,
-        cached=cache_hit,
-        warnings=warnings,
-    )
-    markdown = render_article_markdown(
-        article,
-        result,
-        original_url,
-        asset_map,
-    )
     try:
-        atomic_write_text(markdown_path, markdown)
-    except OSError as exc:
-        raise FetchError("PARSE_FAILED", f"Could not write Markdown: {exc}") from exc
+        if cache_hit:
+            try:
+                raw_html = raw_html_path.read_bytes()
+            except OSError as exc:
+                raise FetchError("PARSE_FAILED", f"Could not read cached HTML: {exc}") from exc
+        else:
+            session = make_session()
+            raw_html = fetch_html(session, original_url)
+
+        article = parse_article(raw_html, original_url)
+        if not cache_hit:
+            try:
+                if os.path.lexists(markdown_path):
+                    markdown_path.unlink()
+                invalidate_asset_cache(output_dir)
+                atomic_write_bytes(raw_html_path, raw_html)
+            except OSError as exc:
+                raise FetchError(
+                    "PARSE_FAILED",
+                    f"Could not publish refreshed article cache: {exc}",
+                ) from exc
+
+        assets_dir: Path | None = None
+        asset_map: dict[str, str] = {}
+        warnings: list[str] = []
+        if args.assets:
+            assets_dir = output_dir / "assets"
+            if session is None:
+                session = make_session()
+            asset_map, warnings = download_assets(
+                session,
+                article.image_urls,
+                assets_dir,
+                reuse_existing=cache_hit,
+            )
+
+        result = build_success(
+            url=original_url,
+            sn=sn,
+            article=article,
+            markdown_path=markdown_path,
+            raw_html_path=raw_html_path,
+            assets_dir=assets_dir,
+            cached=cache_hit,
+            warnings=warnings,
+        )
+        markdown = render_article_markdown(
+            article,
+            result,
+            original_url,
+            asset_map,
+        )
+        try:
+            atomic_write_text(markdown_path, markdown)
+        except OSError as exc:
+            raise FetchError("PARSE_FAILED", f"Could not write Markdown: {exc}") from exc
+        return result
     finally:
         if session is not None:
             session.close()
-    return result
 
 
 def emit_json(payload: dict[str, Any]) -> None:
