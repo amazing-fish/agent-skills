@@ -796,11 +796,12 @@ class MarkdownConverter:
         stripped = content.strip()
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             level = int(tag[1])
-            heading_text = re.sub(
-                r"\s+",
-                " ",
-                stripped.replace("\ue000BR\ue001", " "),
-            ).strip()
+            heading_parts = [
+                part.strip()
+                for part in re.split(r"(?:\ue000BR\ue001|[\r\n])+", stripped)
+                if part.strip()
+            ]
+            heading_text = " ".join(heading_parts)
             return f"\n\n{'#' * level} {heading_text}\n\n" if heading_text else ""
         if tag == "p":
             return f"\n\n{stripped}\n\n" if stripped else "\n\n"
@@ -905,7 +906,7 @@ class MarkdownConverter:
         return f"\n\n{fence}{language}\n{code}\n{fence}\n\n"
 
     def _render_inline_code(self, node: Any) -> str:
-        content = "".join(node.itertext())
+        content = re.sub(r"[\r\n]+", " ", "".join(node.itertext()))
         leading, code, trailing = _split_boundary_whitespace(content)
         if not code:
             return content

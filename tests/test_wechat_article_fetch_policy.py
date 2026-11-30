@@ -1508,12 +1508,32 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             def __iter__(self):
                 return iter(self._children)
 
+            def itertext(self):
+                if self.text:
+                    yield self.text
+                for child in self._children:
+                    yield from child.itertext()
+                    if child.tail:
+                        yield child.tail
+
         root = Node(
             "div",
-            children=[Node("h2", text="Part 1", children=[Node("br", tail="Subtitle")])],
+            children=[
+                Node("h2", text="Part 1", children=[Node("br", tail="Subtitle")]),
+                Node(
+                    "h2",
+                    children=[
+                        Node("code", text='print("a  b")'),
+                        Node("br", tail="Example"),
+                    ],
+                ),
+            ],
         )
         rendered = module.MarkdownConverter({}).convert(root)
-        self.assertEqual("## Part 1 Subtitle", rendered)
+        self.assertEqual(
+            '## Part 1 Subtitle\n\n## `print("a  b")` Example',
+            rendered,
+        )
 
     def test_extract_timestamp_supports_unquoted_var_ct(self):
         module = _load_fetch_module()
