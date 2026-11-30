@@ -115,7 +115,7 @@ If `--assets` is added to a cache that does not already contain the requested im
 
 Image bodies use the same 30-second Requests timeout, are streamed in bounded chunks, and are limited to 20 MiB per response, including when `Content-Length` is absent or incorrect. Image failures do not fail the article; they remain remote Markdown URLs and add strings to `warnings`. An HTTP 200 response with a known non-image `Content-Type` is an image failure and is never cached as an asset. An empty image payload is an image failure under the same rule. An oversized payload is also rejected without writing a partial asset. Known negotiated formats, including AVIF, use an extension derived from `Content-Type`.
 
-A successful article refresh invalidates the existing `assets/` directory before publishing the new `raw.html`, even when `--assets` is omitted. This prevents ordinal filenames from being reused for changed or reordered image URLs.
+A successful article refresh invalidates the existing `assets/` directory before publishing the new `raw.html`, even when `--assets` is omitted. This prevents ordinal filenames from being reused for changed or reordered image URLs. On cache hits, `download_assets` refuses to traverse or write through a symlinked `assets/` directory, and atomic writes reject symlink targets.
 
 Deletion, verification, rate-limit, and expired-link markers are evaluated only when the expected article body is missing or empty, or when the HTML cannot be parsed. Marker phrases inside a non-empty `div#js_content` are article text, not error-page evidence. Skipped subtrees do not contribute text or images to the emptiness predicate or output counts.
 

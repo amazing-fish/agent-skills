@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,25 @@ PAGE_ERROR_MARKERS = (
 )
 SKIPPED_TAGS = {"script", "style", "noscript", "svg", "canvas"}
 BLOCK_TAGS = {"article", "aside", "div", "main", "section"}
+STRUCTURAL_TAGS = BLOCK_TAGS | {
+    "blockquote",
+    "br",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "img",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "table",
+    "ul",
+}
+UNSAFE_URL_SCHEMES = ("javascript:", "vbscript:", "data:")
 
 
 class FetchError(Exception):
@@ -133,7 +153,9 @@ def parse_sn(url: str) -> str:
     path = parsed.path.rstrip("/")
     sn = ""
     if path.startswith("/s/"):
-        sn = unquote(path.rsplit("/", 1)[-1])
+        segment = path[3:]
+        if "/" not in segment:
+            sn = unquote(segment)
     elif path == "/s":
         sn = parse_qs(parsed.query, keep_blank_values=True).get("sn", [""])[0]
 
@@ -427,30 +449,32 @@ def _meta_content(document: Any, property_name: str) -> str:
     return str(values[0]).strip()
 
 
+_JS_SIMPLE_ESCAPES = {
+    "\\": "\\",
+    "/": "/",
+    '"': '"',
+    "'": "'",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+}
+_JS_ESCAPE_RE = re.compile(
+    r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\\/\"'nrtbf]))"
+)
+
+
 def _decode_js_string(value: str) -> str:
-    value = re.sub(
-        r"\\u([0-9a-fA-F]{4})",
-        lambda match: chr(int(match.group(1), 16)),
-        value,
-    )
-    value = re.sub(
-        r"\\x([0-9a-fA-F]{2})",
-        lambda match: chr(int(match.group(1), 16)),
-        value,
-    )
-    escapes = {
-        r"\\": "\\",
-        r"\/": "/",
-        r"\"": '"',
-        r"\'": "'",
-        r"\n": "\n",
-        r"\r": "\r",
-        r"\t": "\t",
-        r"\b": "\b",
-        r"\f": "\f",
-    }
-    for escaped, replacement in escapes.items():
-        value = value.replace(escaped, replacement)
+    def _replace_escape(match: re.Match[str]) -> str:
+        unicode_hex, latin_hex, simple = match.groups()
+        if unicode_hex is not None:
+            return chr(int(unicode_hex, 16))
+        if latin_hex is not None:
+            return chr(int(latin_hex, 16))
+        return _JS_SIMPLE_ESCAPES[simple]
+
+    value = _JS_ESCAPE_RE.sub(_replace_escape, value)
     value = html_lib.unescape(value)
 
     normalized: list[str] = []
@@ -470,28 +494,51 @@ def _decode_js_string(value: str) -> str:
     return "".join(normalized).strip()
 
 
-def _extract_account(source: str) -> str:
-    match = re.search(
+def _extract_account(source: str, document: Any | None = None) -> str:
+    patterns = (
         r"\bvar\s+nickname\s*=\s*htmlDecode\(\s*([\"'])(.*?)\1\s*\)",
-        source,
-        flags=re.DOTALL,
+        r"\bnick_name\s*:\s*JsDecode\(\s*([\"'])(.*?)\1\s*\)",
+        r"[\"']nick_name[\"']\s*:\s*([\"'])(.*?)\1",
     )
-    return _decode_js_string(match.group(2)) if match else ""
+    for pattern in patterns:
+        match = re.search(pattern, source, flags=re.DOTALL)
+        if match:
+            decoded = _decode_js_string(match.group(2))
+            if decoded:
+                return decoded
+    if document is not None and hasattr(document, "xpath"):
+        values = document.xpath("//*[@id='js_name']//text()")
+        fallback = "".join(str(value) for value in values).strip()
+        if fallback:
+            return fallback
+    return ""
 
 
 def _extract_timestamp(source: str) -> int | None:
-    match = re.search(r"\bvar\s+ct\s*=\s*[\"'](\d{9,12})[\"']", source)
-    if not match:
-        return None
-    try:
-        return int(match.group(1))
-    except ValueError:
-        return None
+    for pattern in (
+        r"\bvar\s+ct\s*=\s*[\"'](\d{9,12})[\"']",
+        r"\bcreate_time\s*[:=]\s*JsDecode\(\s*[\"'](\d{9,12})[\"']\s*\)",
+        r"[\"']?create_time[\"']?\s*[:=]\s*[\"']?(\d{9,12})[\"']?",
+    ):
+        match = re.search(pattern, source)
+        if match:
+            try:
+                return int(match.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def _is_unsafe_url(value: str) -> bool:
+    compact = re.sub(r"\s+", "", value).lower()
+    return compact.startswith(UNSAFE_URL_SCHEMES)
 
 
 def _normalize_image_url(value: str, article_url: str = "") -> str:
     value = value.strip()
-    if article_url and value:
+    if not value or _is_unsafe_url(value):
+        return ""
+    if article_url:
         return urljoin(article_url, value)
     if value.startswith("//"):
         return f"https:{value}"
@@ -516,13 +563,26 @@ def _image_source(image: Any, article_url: str = "") -> str:
     return _normalize_image_url(str(image.get("src") or ""), article_url)
 
 
+def _has_class(node: Any, class_name: str) -> bool:
+    raw = str(node.get("class") or "") if hasattr(node, "get") else ""
+    return class_name in raw.split()
+
+
+def _is_skipped_node(node: Any, tag: str) -> bool:
+    if not tag or tag in SKIPPED_TAGS:
+        return True
+    return tag == "ul" and _has_class(node, "code-snippet__line-index")
+
+
 def _renderable_text_content(node: Any) -> str:
     pieces = [str(node.text or "")]
     for child in node:
         tag = _tag_name(child)
-        if tag in {"pre", "code"}:
+        if _is_skipped_node(child, tag):
+            pass
+        elif tag in {"pre", "code"}:
             pieces.append("".join(str(value) for value in child.itertext()))
-        elif tag and tag not in SKIPPED_TAGS:
+        else:
             pieces.append(_renderable_text_content(child))
         pieces.append(str(child.tail or ""))
     return "".join(pieces)
@@ -532,7 +592,7 @@ def _renderable_image_urls(node: Any, article_url: str) -> list[str]:
     image_urls: list[str] = []
     for child in node:
         tag = _tag_name(child)
-        if not tag or tag in SKIPPED_TAGS:
+        if _is_skipped_node(child, tag):
             continue
         if tag == "img" and (source := _image_source(child, article_url)):
             image_urls.append(source)
@@ -544,7 +604,14 @@ def _renderable_image_urls(node: Any, article_url: str) -> list[str]:
 def parse_article(raw_html: bytes, article_url: str) -> Article:
     source = raw_html.decode("utf-8", errors="replace")
     try:
-        document = lxml_html.fromstring(raw_html)
+        parser_cls = getattr(lxml_html, "HTMLParser", None)
+        if parser_cls is not None:
+            document = lxml_html.fromstring(
+                raw_html,
+                parser=parser_cls(encoding="utf-8"),
+            )
+        else:
+            document = lxml_html.fromstring(raw_html)
     except (etree.ParserError, ValueError) as exc:
         detect_page_error(raw_html)
         raise FetchError("PARSE_FAILED", f"Could not parse article HTML: {exc}") from exc
@@ -568,8 +635,11 @@ def parse_article(raw_html: bytes, article_url: str) -> Article:
             "concat(' ', normalize-space(@class), ' '), ' js_title_inner ')]//text()"
         )
         title = "".join(str(value) for value in title_values).strip()
+    if not title:
+        title_values = document.xpath("//h1[@id='activity-name']//text()")
+        title = "".join(str(value) for value in title_values).strip()
 
-    account = _extract_account(source)
+    account = _extract_account(source, document)
     timestamp = _extract_timestamp(source)
     missing = [
         name
@@ -614,6 +684,8 @@ def _escape_plain_line_markers(value: str) -> str:
         ending = line[len(body) :]
         if re.fullmatch(r"\s*(?:-\s*){3,}", body):
             body = body.replace("-", r"\-")
+        elif re.fullmatch(r"\s*={3,}\s*", body):
+            body = body.replace("=", r"\=")
         body = re.sub(r"^(\s*)([-+])(?=\s)", r"\1\\\2", body)
         body = re.sub(r"^(\s*)(\d+)([.)])(?=\s)", r"\1\2\\\3", body)
         lines.append(body + ending)
@@ -679,25 +751,9 @@ class MarkdownConverter:
                 )
                 inline_pieces.clear()
 
-        structural_tags = BLOCK_TAGS | {
-            "blockquote",
-            "br",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "hr",
-            "img",
-            "li",
-            "ol",
-            "p",
-            "pre",
-            "table",
-            "ul",
-        }
         for child in node:
             rendered = self._render_node(child)
-            if _tag_name(child) in structural_tags:
+            if _tag_name(child) in STRUCTURAL_TAGS:
                 flush_inline()
                 pieces.append(rendered)
             else:
@@ -708,7 +764,7 @@ class MarkdownConverter:
 
     def _render_node(self, node: Any) -> str:
         tag = _tag_name(node)
-        if not tag or tag in SKIPPED_TAGS:
+        if _is_skipped_node(node, tag):
             return ""
         if tag == "img":
             return self._render_image(node)
@@ -725,7 +781,7 @@ class MarkdownConverter:
 
         content = self._render_children(node)
         stripped = content.strip()
-        if tag in {"h1", "h2", "h3", "h4"}:
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             level = int(tag[1])
             return f"\n\n{'#' * level} {stripped}\n\n" if stripped else ""
         if tag == "p":
@@ -736,13 +792,16 @@ class MarkdownConverter:
             return _wrap_inline(content, "**", "**")
         if tag in {"em", "i"}:
             return _wrap_inline(content, "*", "*")
+        if tag in {"del", "s", "strike"}:
+            return _wrap_inline(content, "~~", "~~")
         if tag == "blockquote":
-            lines = stripped.splitlines()
+            normalized_quote = stripped.replace("\ue000BR\ue001", "  \n")
+            lines = normalized_quote.splitlines()
             quoted = "\n".join(f"> {line}" if line else ">" for line in lines)
             return f"\n\n{quoted}\n\n" if quoted else ""
         if tag == "a":
             href = str(node.get("href") or "").strip()
-            if not href:
+            if not href or _is_unsafe_url(href):
                 return content
             target = (
                 urljoin(self.article_url, href)
@@ -768,16 +827,60 @@ class MarkdownConverter:
         alt = _plain_text(str(node.get("alt") or "")).strip()
         return f"\n\n![{alt}]({_markdown_destination(target)})\n\n"
 
+    def _extract_code_text(self, node: Any) -> str:
+        if not hasattr(node, "__iter__"):
+            return "".join(str(value) for value in node.itertext())
+        pieces = [str(getattr(node, "text", None) or "")]
+        for child in node:
+            tag = _tag_name(child)
+            if tag == "br":
+                pieces.append("\n")
+            elif tag and tag not in SKIPPED_TAGS:
+                pieces.append(self._extract_code_text(child))
+            pieces.append(str(getattr(child, "tail", None) or ""))
+        return "".join(pieces)
+
     def _render_pre(self, node: Any) -> str:
-        code = "".join(node.itertext()).replace("\r\n", "\n").replace("\r", "\n")
-        code = code.strip("\n")
+        direct_code_children = (
+            [child for child in node if _tag_name(child) == "code"]
+            if hasattr(node, "__iter__")
+            else []
+        )
+        if (
+            len(direct_code_children) > 1
+            and not (getattr(node, "text", None) or "").strip()
+        ):
+            raw_code = "\n".join(
+                self._extract_code_text(child).rstrip("\r\n")
+                for child in direct_code_children
+            )
+        else:
+            raw_code = self._extract_code_text(node)
+        code = raw_code.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
         language = ""
-        code_nodes = node.xpath(".//code[1]")
-        if code_nodes:
-            class_name = str(code_nodes[0].get("class") or "")
-            match = re.search(r"(?:language-|lang-)([A-Za-z0-9_+-]+)", class_name)
-            if match:
-                language = match.group(1)
+        raw_lang = (
+            str(node.get("data-lang") or "").strip()
+            if hasattr(node, "get")
+            else ""
+        )
+        if re.fullmatch(r"[A-Za-z0-9_+-]+", raw_lang):
+            language = raw_lang
+        if not language:
+            candidates = list(node.xpath(".//code[1]")) + [node]
+            for candidate in candidates:
+                class_name = (
+                    str(candidate.get("class") or "")
+                    if hasattr(candidate, "get")
+                    else ""
+                )
+                match = re.search(
+                    r"(?:language-|lang-)([A-Za-z0-9_+-]+)",
+                    class_name,
+                )
+                if match:
+                    language = match.group(1)
+                    break
         max_run = max((len(run) for run in re.findall(r"`+", code)), default=0)
         fence = "`" * max(3, max_run + 1)
         return f"\n\n{fence}{language}\n{code}\n{fence}\n\n"
@@ -815,7 +918,11 @@ class MarkdownConverter:
                         child,
                         ordered=child_tag == "ol",
                     ).strip("\n")
-                    body_parts.append(f"\n{nested}\n")
+                    if nested:
+                        body_parts.append(f"\n{nested}\n")
+                elif child_tag in STRUCTURAL_TAGS:
+                    flush_inline()
+                    body_parts.append(self._render_node(child))
                 else:
                     inline_parts.append(self._render_node(child))
                 inline_parts.append(_plain_text(child.tail))
@@ -874,23 +981,34 @@ class MarkdownConverter:
         blank = False
         in_fence = False
         fence_marker = ""
+        fence_prefix = ""
         for raw_line in markdown.splitlines():
-            stripped = raw_line.strip()
-            fence_match = re.match(r"^(`{3,})(?:[^`]*)$", stripped)
+            fence_match = re.match(
+                r"^(?P<prefix>\s*(?:>\s*)*)(?P<marker>`{3,})(?P<info>[^`]*)$",
+                raw_line,
+            )
             if fence_match:
-                marker = fence_match.group(1)
+                prefix = re.sub(r"\s+", "", fence_match.group("prefix"))
+                marker = fence_match.group("marker")
+                info = fence_match.group("info")
                 if not in_fence:
                     in_fence = True
                     fence_marker = marker
+                    fence_prefix = prefix
                     cleaned.append(raw_line.rstrip())
-                elif marker.startswith(fence_marker):
+                    blank = False
+                    continue
+                if (
+                    prefix == fence_prefix
+                    and len(marker) >= len(fence_marker)
+                    and not info.strip()
+                ):
                     in_fence = False
                     fence_marker = ""
+                    fence_prefix = ""
                     cleaned.append(raw_line.rstrip())
-                else:
-                    cleaned.append(raw_line)
-                blank = False
-                continue
+                    blank = False
+                    continue
             if in_fence:
                 cleaned.append(raw_line)
                 continue
@@ -929,8 +1047,7 @@ def _image_extension(response: requests.Response, url: str) -> str:
     }
     if content_type in by_type:
         return by_type[content_type]
-    suffix = Path(urlsplit(url).path).suffix.lower()
-    if suffix in {
+    allowed_suffixes = {
         ".jpg",
         ".jpeg",
         ".png",
@@ -939,19 +1056,35 @@ def _image_extension(response: requests.Response, url: str) -> str:
         ".avif",
         ".svg",
         ".bmp",
-    }:
+    }
+    parsed = urlsplit(url)
+    suffix = Path(parsed.path).suffix.lower()
+    if suffix in allowed_suffixes:
         return ".jpg" if suffix == ".jpeg" else suffix
+    wx_fmt = parse_qs(parsed.query).get("wx_fmt", [""])[0].strip().lower()
+    if wx_fmt:
+        fmt_suffix = f".{wx_fmt.lstrip('.')}"
+        if fmt_suffix in allowed_suffixes:
+            return ".jpg" if fmt_suffix == ".jpeg" else fmt_suffix
     return ".img"
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
+    if path.is_symlink():
+        raise OSError(f"Refusing to overwrite symlink target: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    temporary = Path(temp_name)
     try:
-        temporary.write_bytes(data)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
         os.replace(temporary, path)
     finally:
-        if temporary.exists():
+        if os.path.lexists(temporary):
             temporary.unlink()
 
 
@@ -976,6 +1109,13 @@ def download_assets(
     *,
     reuse_existing: bool,
 ) -> tuple[dict[str, str], list[str]]:
+    if os.path.lexists(assets_dir) and (
+        assets_dir.is_symlink() or not assets_dir.is_dir()
+    ):
+        raise FetchError(
+            "PARSE_FAILED",
+            "Refusing to use a symlinked or non-directory assets path.",
+        )
     assets_dir.mkdir(parents=True, exist_ok=True)
     asset_map: dict[str, str] = {}
     warnings: list[str] = []
@@ -985,7 +1125,9 @@ def download_assets(
             existing = [
                 path
                 for path in assets_dir.glob(f"{index:03d}.*")
-                if path.is_file() and path.stat().st_size > 0
+                if not path.is_symlink()
+                and path.is_file()
+                and path.stat().st_size > 0
             ]
             if len(existing) == 1:
                 asset_map[url] = f"assets/{existing[0].name}"

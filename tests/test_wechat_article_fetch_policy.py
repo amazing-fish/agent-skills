@@ -69,6 +69,8 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             path.relative_to(SKILL_ROOT).as_posix()
             for path in SKILL_ROOT.rglob("*")
             if path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix != ".pyc"
         }
         self.assertEqual(
             {
@@ -1137,6 +1139,197 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         ):
             with self.subTest(required_metadata=required_metadata):
                 self.assertIn(required_metadata, self.metadata)
+
+
+
+    def test_list_item_fenced_code_is_not_re_escaped(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//code[1]":
+                    return [c for c in self._children if c.tag == "code"][:1]
+                return []
+
+            def itertext(self):
+                if self.text:
+                    yield self.text
+                for child in self._children:
+                    yield from child.itertext()
+                    if child.tail:
+                        yield child.tail
+
+        root = Node(
+            "div",
+            children=[
+                Node(
+                    "ul",
+                    children=[
+                        Node(
+                            "li",
+                            text="Example:",
+                            children=[
+                                Node(
+                                    "pre",
+                                    children=[
+                                        Node(
+                                            "code",
+                                            text="1. item\n---\n===\n",
+                                            attrs={"class": "language-text"},
+                                        )
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+        rendered = module.MarkdownConverter({}).convert(root)
+        self.assertIn("  ```text\n  1. item\n  ---\n  ===\n  ```", rendered)
+        self.assertNotIn(r"1\. item", rendered)
+        self.assertNotIn(r"\-\-\-", rendered)
+
+    def test_download_assets_rejects_symlinked_assets_dir_on_cache_hit(self):
+        module = _load_fetch_module()
+
+        class Session:
+            def get(self, *args, **kwargs):
+                raise AssertionError("network must not be called for symlinked assets_dir")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            outside = base / "outside"
+            outside.mkdir()
+            output_dir = base / "cache"
+            output_dir.mkdir()
+            assets_link = output_dir / "assets"
+            assets_link.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaises(module.FetchError) as raised:
+                module.download_assets(
+                    Session(),
+                    ["https://mmbiz.qpic.cn/mmbiz_png/a/640?wx_fmt=png"],
+                    assets_link,
+                    reuse_existing=True,
+                )
+            self.assertEqual("PARSE_FAILED", raised.exception.code)
+            self.assertEqual([], list(outside.iterdir()))
+
+    def test_atomic_write_bytes_rejects_symlink_target(self):
+        module = _load_fetch_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            target = base / "real.txt"
+            target.write_bytes(b"original")
+            link = base / "link.txt"
+            link.symlink_to(target)
+
+            with self.assertRaises(OSError):
+                module.atomic_write_bytes(link, b"overwritten")
+            self.assertEqual(b"original", target.read_bytes())
+
+    def test_js_string_decoder_is_single_pass_for_escaped_backslashes(self):
+        module = _load_fetch_module()
+        self.assertEqual(r"foo\nbar", module._decode_js_string(r"foo\\nbar"))
+        self.assertEqual(r"\u0041", module._decode_js_string(r"\\u0041"))
+
+    def test_parse_sn_rejects_multi_segment_short_path(self):
+        module = _load_fetch_module()
+        self.assertEqual("abc_123", module.parse_sn("https://mp.weixin.qq.com/s/abc_123"))
+        with self.assertRaises(module.FetchError) as raised:
+            module.parse_sn("https://mp.weixin.qq.com/s/extra/abc_123")
+        self.assertEqual("NOT_MP_URL", raised.exception.code)
+
+    def test_image_extension_uses_wx_fmt_fallback(self):
+        module = _load_fetch_module()
+
+        class Response:
+            headers = {"Content-Type": "application/octet-stream"}
+
+        self.assertEqual(
+            ".png",
+            module._image_extension(
+                Response(),
+                "https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png",
+            ),
+        )
+        self.assertEqual(
+            ".jpg",
+            module._image_extension(
+                Response(),
+                "https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg",
+            ),
+        )
+
+    def test_real_lxml_wechat_code_snippet_utf8_blockquote_and_fallbacks(self):
+        try:
+            import lxml.html  # noqa: F401
+        except ImportError:
+            self.skipTest("lxml not installed")
+
+        script_path = SKILL_ROOT / "scripts" / "fetch_mp_article.py"
+        spec = importlib.util.spec_from_file_location("_wechat_real_lxml_target", script_path)
+        module = importlib.util.module_from_spec(spec)
+        previous_bytecode_setting = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            with mock.patch.dict(sys.modules, {"_wechat_real_lxml_target": module}):
+                spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = previous_bytecode_setting
+
+        padding = "<!-- " + ("x" * 2048) + " -->"
+        html_doc = f"""<!doctype html>
+<html>
+<head>{padding}<meta charset="utf-8"></head>
+<body>
+<h1 id="activity-name">微信中文标题</h1>
+<a id="js_name">测试公众号</a>
+<script>var cgiDataNew = {{create_time: '1785311401'}};</script>
+<div id="js_content">
+  <h5>五级标题</h5>
+  <h6>六级标题</h6>
+  <p><del>旧文本</del> 与 <a href="javascript:alert(1)">安全文本</a></p>
+  <p>===</p>
+  <img data-src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" />
+  <blockquote>第一行<br>第二行</blockquote>
+  <section class="code-snippet__fix">
+    <ul class="code-snippet__line-index"><li>1</li><li>2</li></ul>
+    <pre class="code-snippet__js" data-lang="python"><code>x = 1</code><code>print(x)</code></pre>
+  </section>
+</div>
+</body>
+</html>""".encode("utf-8")
+
+        article = module.parse_article(html_doc, "https://mp.weixin.qq.com/s/test123")
+        self.assertEqual("微信中文标题", article.title)
+        self.assertEqual("测试公众号", article.account)
+        self.assertEqual(1785311401, article.publish_timestamp)
+        self.assertEqual([], article.image_urls)
+
+        md = module.MarkdownConverter({}, "https://mp.weixin.qq.com/s/test123").convert(article.content)
+        self.assertIn("##### 五级标题", md)
+        self.assertIn("###### 六级标题", md)
+        self.assertIn("~~旧文本~~ 与 安全文本", md)
+        self.assertNotIn("javascript:", md)
+        self.assertIn(r"\=\=\=", md)
+        self.assertIn("> 第一行\n> 第二行", md)
+        self.assertIn("```python\nx = 1\nprint(x)\n```", md)
+        self.assertNotIn("- 1\n- 2", md)
 
 
 if __name__ == "__main__":
