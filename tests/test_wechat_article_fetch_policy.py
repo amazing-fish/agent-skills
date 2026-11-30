@@ -1217,7 +1217,10 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             output_dir = base / "cache"
             output_dir.mkdir()
             assets_link = output_dir / "assets"
-            assets_link.symlink_to(outside, target_is_directory=True)
+            try:
+                assets_link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
 
             with self.assertRaises(module.FetchError) as raised:
                 module.download_assets(
@@ -1236,7 +1239,10 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             target = base / "real.txt"
             target.write_bytes(b"original")
             link = base / "link.txt"
-            link.symlink_to(target)
+            try:
+                link.symlink_to(target)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
 
             with self.assertRaises(OSError):
                 module.atomic_write_bytes(link, b"overwritten")
@@ -1278,8 +1284,9 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
     def test_real_lxml_wechat_code_snippet_utf8_blockquote_and_fallbacks(self):
         try:
             import lxml.html  # noqa: F401
+            import requests  # noqa: F401
         except ImportError:
-            self.skipTest("lxml not installed")
+            self.skipTest("lxml or requests not installed")
 
         script_path = SKILL_ROOT / "scripts" / "fetch_mp_article.py"
         spec = importlib.util.spec_from_file_location("_wechat_real_lxml_target", script_path)
@@ -1327,9 +1334,107 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         self.assertIn("~~旧文本~~ 与 安全文本", md)
         self.assertNotIn("javascript:", md)
         self.assertIn(r"\=\=\=", md)
-        self.assertIn("> 第一行\n> 第二行", md)
+        self.assertIn("> 第一行  \n> 第二行", md)
         self.assertIn("```python\nx = 1\nprint(x)\n```", md)
         self.assertNotIn("- 1\n- 2", md)
+
+
+
+    def test_cli_usage_error_emits_failure_json(self):
+        module = _load_fetch_module()
+        buffer = io.BytesIO()
+        fake_stdout = types.SimpleNamespace(buffer=buffer)
+        with mock.patch.object(module.sys, "stdout", fake_stdout):
+            exit_code = module.main(["https://mp.weixin.qq.com/s/abc", "--unknown-flag"])
+        self.assertEqual(1, exit_code)
+        payload = json.loads(buffer.getvalue().decode("utf-8"))
+        self.assertFalse(payload["ok"])
+        self.assertEqual("PARSE_FAILED", payload["error_code"])
+
+    def test_extract_account_preserves_escaped_quotes(self):
+        module = _load_fetch_module()
+        source = r'var cgiDataNew = {"nick_name": "Foo \"Bar\" Lab"};'
+        self.assertEqual('Foo "Bar" Lab', module._extract_account(source))
+
+    def test_malformed_urls_fallback_without_aborting_article(self):
+        module = _load_fetch_module()
+        self.assertEqual(
+            "",
+            module._normalize_image_url("http://[invalid", "https://mp.weixin.qq.com/s/abc"),
+        )
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+        root = Node(
+            "div",
+            children=[
+                Node("p", children=[Node("a", text="Keep text", attrs={"href": "http://[bad"})])
+            ],
+        )
+        self.assertEqual(
+            "Keep text",
+            module.MarkdownConverter({}, "https://mp.weixin.qq.com/s/abc").convert(root),
+        )
+
+    def test_interior_br_preserved_and_trailing_br_omitted(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+        root = Node(
+            "div",
+            children=[
+                Node("p", text="first", children=[Node("br", tail="second")]),
+                Node("p", text="end", children=[Node("br")]),
+            ],
+        )
+        rendered = module.MarkdownConverter({}).convert(root)
+        self.assertEqual("first  \nsecond\n\nend", rendered)
+
+    def test_oversized_padded_table_fails_closed(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = ""
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return self._children
+                return []
+
+        wide_row = Node("tr", children=[Node("td", text="x") for _ in range(200)])
+        narrow_rows = [Node("tr", children=[Node("td", text="y")]) for _ in range(60)]
+        table = Node("table", children=[wide_row, *narrow_rows])
+        with self.assertRaises(module.FetchError) as raised:
+            module.MarkdownConverter({})._render_table(table)
+        self.assertEqual("PARSE_FAILED", raised.exception.code)
 
 
 if __name__ == "__main__":

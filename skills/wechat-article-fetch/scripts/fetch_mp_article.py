@@ -34,6 +34,7 @@ MAX_ARTICLE_BYTES = 10 * 1024 * 1024
 ARTICLE_CHUNK_BYTES = 64 * 1024
 TRUSTED_ARTICLE_HOSTS = frozenset({"mp.weixin.qq.com"})
 MAX_ASSET_BYTES = 20 * 1024 * 1024
+MAX_TABLE_CELLS = 10_000
 ASSET_CHUNK_BYTES = 64 * 1024
 TRUSTED_ASSET_HOSTS = frozenset({"mmbiz.qpic.cn", "mp.weixin.qq.com"})
 MARKDOWN_DESTINATION_SAFE = ":/?#@!$&'*+,;=%-._~"
@@ -108,8 +109,13 @@ class Article:
     content: Any
 
 
+class _JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise FetchError("PARSE_FAILED", f"Invalid command-line arguments: {message}")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
+    parser = _JsonArgumentParser(
         description="Fetch a public mp.weixin.qq.com article into a local cache."
     )
     parser.add_argument("url", help="WeChat article URL")
@@ -496,9 +502,9 @@ def _decode_js_string(value: str) -> str:
 
 def _extract_account(source: str, document: Any | None = None) -> str:
     patterns = (
-        r"\bvar\s+nickname\s*=\s*htmlDecode\(\s*([\"'])(.*?)\1\s*\)",
-        r"\bnick_name\s*:\s*JsDecode\(\s*([\"'])(.*?)\1\s*\)",
-        r"[\"']nick_name[\"']\s*:\s*([\"'])(.*?)\1",
+        r"\bvar\s+nickname\s*=\s*htmlDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
+        r"\bnick_name\s*:\s*JsDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
+        r"[\"']nick_name[\"']\s*:\s*([\"'])((?:\\.|(?!\1).)*)\1",
     )
     for pattern in patterns:
         match = re.search(pattern, source, flags=re.DOTALL)
@@ -534,12 +540,19 @@ def _is_unsafe_url(value: str) -> bool:
     return compact.startswith(UNSAFE_URL_SCHEMES)
 
 
+def _safe_urljoin(base_url: str, target: str) -> str:
+    try:
+        return urljoin(base_url, target)
+    except ValueError:
+        return ""
+
+
 def _normalize_image_url(value: str, article_url: str = "") -> str:
     value = value.strip()
     if not value or _is_unsafe_url(value):
         return ""
     if article_url:
-        return urljoin(article_url, value)
+        return _safe_urljoin(article_url, value)
     if value.startswith("//"):
         return f"https:{value}"
     return value
@@ -795,7 +808,7 @@ class MarkdownConverter:
         if tag in {"del", "s", "strike"}:
             return _wrap_inline(content, "~~", "~~")
         if tag == "blockquote":
-            normalized_quote = stripped.replace("\ue000BR\ue001", "  \n")
+            normalized_quote = stripped.replace("\ue000BR\ue001", "\ue000HARDBR\ue001\n")
             lines = normalized_quote.splitlines()
             quoted = "\n".join(f"> {line}" if line else ">" for line in lines)
             return f"\n\n{quoted}\n\n" if quoted else ""
@@ -803,11 +816,12 @@ class MarkdownConverter:
             href = str(node.get("href") or "").strip()
             if not href or _is_unsafe_url(href):
                 return content
-            target = (
-                urljoin(self.article_url, href)
-                if self.article_url and not href.startswith("#")
-                else href
-            )
+            if self.article_url and not href.startswith("#"):
+                target = _safe_urljoin(self.article_url, href)
+                if not target:
+                    return content
+            else:
+                target = href
             destination = _markdown_destination(target)
             leading, label, trailing = _split_boundary_whitespace(content)
             if not label:
@@ -962,6 +976,11 @@ class MarkdownConverter:
             return ""
 
         width = max(len(values) for values, _ in rows)
+        if len(rows) * width > MAX_TABLE_CELLS:
+            raise FetchError(
+                "PARSE_FAILED",
+                f"Table exceeds the {MAX_TABLE_CELLS}-cell rendering limit.",
+            )
         normalized = [values + [""] * (width - len(values)) for values, _ in rows]
         first_row_is_header = rows[0][1]
         header = normalized[0] if first_row_is_header else [""] * width
@@ -976,7 +995,7 @@ class MarkdownConverter:
 
     def _cleanup(self, markdown: str) -> str:
         markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
-        markdown = markdown.replace("\ue000BR\ue001", "  \n")
+        markdown = markdown.replace("\ue000BR\ue001", "\ue000HARDBR\ue001\n")
         cleaned: list[str] = []
         blank = False
         in_fence = False
@@ -1026,7 +1045,25 @@ class MarkdownConverter:
                 line = line.strip()
             cleaned.append(line)
             blank = False
-        return "\n".join(cleaned).strip()
+
+        finalized: list[str] = []
+        total = len(cleaned)
+        for idx, line in enumerate(cleaned):
+            if "\ue000HARDBR\ue001" in line:
+                has_next_content = (
+                    idx + 1 < total
+                    and bool(cleaned[idx + 1].replace("\ue000HARDBR\ue001", "").strip())
+                )
+                core = line.replace("\ue000HARDBR\ue001", "").rstrip()
+                if core and core != ">" and has_next_content:
+                    finalized.append(core + "  ")
+                elif core:
+                    finalized.append(core)
+                elif finalized and finalized[-1] != "":
+                    finalized.append("")
+            else:
+                finalized.append(line)
+        return "\n".join(finalized).strip()
 
 
 def _response_content_type(response: requests.Response) -> str:
@@ -1069,9 +1106,15 @@ def _image_extension(response: requests.Response, url: str) -> str:
     return ".img"
 
 
+def _is_reparse_link(path: Path) -> bool:
+    return path.is_symlink() or (
+        hasattr(path, "is_junction") and path.is_junction()
+    )
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    if path.is_symlink():
-        raise OSError(f"Refusing to overwrite symlink target: {path}")
+    if _is_reparse_link(path):
+        raise OSError(f"Refusing to overwrite symlink or junction target: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -1096,7 +1139,7 @@ def invalidate_asset_cache(output_dir: Path) -> None:
     assets_dir = output_dir / "assets"
     if not os.path.lexists(assets_dir):
         return
-    if assets_dir.is_symlink() or not assets_dir.is_dir():
+    if _is_reparse_link(assets_dir) or not assets_dir.is_dir():
         assets_dir.unlink()
         return
     shutil.rmtree(assets_dir)
@@ -1110,7 +1153,7 @@ def download_assets(
     reuse_existing: bool,
 ) -> tuple[dict[str, str], list[str]]:
     if os.path.lexists(assets_dir) and (
-        assets_dir.is_symlink() or not assets_dir.is_dir()
+        _is_reparse_link(assets_dir) or not assets_dir.is_dir()
     ):
         raise FetchError(
             "PARSE_FAILED",
@@ -1279,6 +1322,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     article = parse_article(raw_html, original_url)
     if not cache_hit:
         try:
+            if os.path.lexists(markdown_path):
+                markdown_path.unlink()
             invalidate_asset_cache(output_dir)
             atomic_write_bytes(raw_html_path, raw_html)
         except OSError as exc:
@@ -1339,8 +1384,10 @@ def emit_json(payload: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    url = ""
     try:
+        args = parse_args(argv)
+        url = args.url
         emit_json(run(args))
         return 0
     except FetchError as exc:
@@ -1349,7 +1396,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error_code": exc.code,
                 "message": exc.message,
-                "url": args.url,
+                "url": url,
             }
         )
         return 1
@@ -1360,7 +1407,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error_code": "PARSE_FAILED",
                 "message": str(exc),
-                "url": args.url,
+                "url": url,
             }
         )
         return 1
