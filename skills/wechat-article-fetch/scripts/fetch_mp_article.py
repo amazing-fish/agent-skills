@@ -173,16 +173,15 @@ _FENCE_LINE_RE = re.compile(
     r"^(?P<prefix>\s*(?:>\s*)*)(?P<marker>`{3,})(?P<info>[^`]*)$"
 )
 _INDENT_PRESERVE_RE = re.compile(r"^(?: {2,}\S|\s*(?:[-*+] |\d+\. |>|```|\|))")
-_ACCOUNT_VAR_NICKNAME_RE = re.compile(
-    r"var\s+nickname\s*=\s*htmlDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
+_ACCOUNT_VAR_NICKNAME_KEY_RE = re.compile(r"var\s+nickname\s*=\s*htmlDecode\(\s*")
+_ACCOUNT_JSDECODE_KEY_RE = re.compile(r"nick_name\s*:\s*JsDecode\(\s*")
+_ACCOUNT_QUOTED_KEY_PREFIX_RE = re.compile(r"nick_name([\"'])\s*:\s*")
+_JS_STRING_CALL_ARG_RE = re.compile(
+    r"([\"'])((?:\\.|(?!\1)[^\\])*)\1\s*\)",
     re.DOTALL,
 )
-_ACCOUNT_JSDECODE_RE = re.compile(
-    r"nick_name\s*:\s*JsDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
-    re.DOTALL,
-)
-_ACCOUNT_QUOTED_KEY_RE = re.compile(
-    r"nick_name([\"'])\s*:\s*([\"'])((?:\\.|(?!\2).)*)\2",
+_JS_STRING_LITERAL_RE = re.compile(
+    r"([\"'])((?:\\.|(?!\1)[^\\])*)\1",
     re.DOTALL,
 )
 _TIMESTAMP_VAR_CT_RE = re.compile(r"var\s+ct\s*=\s*[\"']?(\d{9,12})[\"']?")
@@ -663,7 +662,7 @@ def _decode_js_string(value: str) -> str:
 
 
 def _is_word_char(ch: str) -> bool:
-    return ch == "_" or ch.isalnum()
+    return ch == "_" or ch == "$" or ch.isalnum()
 
 
 def _has_leading_word_boundary(source: str, start: int) -> bool:
@@ -671,20 +670,30 @@ def _has_leading_word_boundary(source: str, start: int) -> bool:
 
 
 def _extract_account(source: str, document: Any | None = None) -> str:
-    for pattern in (_ACCOUNT_VAR_NICKNAME_RE, _ACCOUNT_JSDECODE_RE):
-        for match in pattern.finditer(source):
-            if not _has_leading_word_boundary(source, match.start()):
+    for key_pattern in (_ACCOUNT_VAR_NICKNAME_KEY_RE, _ACCOUNT_JSDECODE_KEY_RE):
+        for key_match in key_pattern.finditer(source):
+            if not _has_leading_word_boundary(source, key_match.start()):
                 continue
-            decoded = _decode_js_string(match.group(2))
+            value_match = _JS_STRING_CALL_ARG_RE.match(source, key_match.end())
+            if value_match is None:
+                continue
+            decoded = _decode_js_string(value_match.group(2))
             if decoded:
                 return decoded
-    for match in _ACCOUNT_QUOTED_KEY_RE.finditer(source):
-        start = match.start()
-        if start == 0 or source[start - 1] != match.group(1):
+            break
+    for key_match in _ACCOUNT_QUOTED_KEY_PREFIX_RE.finditer(source):
+        start = key_match.start()
+        if start == 0 or source[start - 1] != key_match.group(1):
             continue
-        decoded = _decode_js_string(match.group(3))
+        if start > 1 and _is_word_char(source[start - 2]):
+            continue
+        value_match = _JS_STRING_LITERAL_RE.match(source, key_match.end())
+        if value_match is None:
+            continue
+        decoded = _decode_js_string(value_match.group(2))
         if decoded:
             return decoded
+        break
     if document is not None and hasattr(document, "xpath"):
         values = document.xpath("//*[@id='js_name']//text()")
         fallback = "".join(str(value) for value in values).strip()
@@ -1419,12 +1428,30 @@ def _classify_code_table(
     return None
 
 
+def _own_table_rows(table: Any) -> list[Any]:
+    if not hasattr(table, "__iter__"):
+        return list(table.xpath(".//tr")) if hasattr(table, "xpath") else []
+    rows: list[Any] = []
+    for child in table:
+        tag = _tag_name(child)
+        if tag == "tr":
+            rows.append(child)
+        elif tag in {"thead", "tbody", "tfoot"} and hasattr(child, "__iter__"):
+            rows.extend(
+                grandchild
+                for grandchild in child
+                if _tag_name(grandchild) == "tr"
+            )
+    return rows
+
+
 def _code_table_gutter_nodes(table: Any) -> set[Any]:
-    if not hasattr(table, "xpath"):
+    rows = _own_table_rows(table)
+    if not rows:
         return set()
     raw_rows: list[tuple[Any, list[Any]]] = []
     width = 0
-    for row in table.xpath(".//tr"):
+    for row in rows:
         cells = [cell for cell in row if _tag_name(cell) in {"th", "td"}]
         if not cells:
             continue
@@ -1689,7 +1716,7 @@ class MarkdownConverter:
         raw_rows: list[tuple[Any, list[Any]]] = []
         has_th = False
         width = 0
-        for row in node.xpath(".//tr"):
+        for row in _own_table_rows(node):
             cells = [
                 cell
                 for cell in row

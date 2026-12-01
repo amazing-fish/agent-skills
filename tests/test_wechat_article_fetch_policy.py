@@ -2432,22 +2432,47 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
 
         noisy_account = (
             'myvar nickname = htmlDecode("Wrong1"); '
+            '$var nickname = htmlDecode("WrongDollar"); '
             'other_nick_name: JsDecode("Wrong2"); '
+            '$nick_name: JsDecode("WrongDollar2"); '
             'var nickname = htmlDecode("Real Account");'
         )
         self.assertEqual("Real Account", module._extract_account(noisy_account))
 
-        quoted_account = 'x_nick_name": "Wrong", "nick_name": "Quoted Account"'
+        quoted_account = 'x_nick_name": "Wrong", $nick_name": "Wrong2", "nick_name": "Quoted Account"'
         self.assertEqual("Quoted Account", module._extract_account(quoted_account))
+
+        # Empty first match of a higher-priority pattern falls back to the next
+        # pattern rather than scanning later article-body matches.
+        empty_first_account = (
+            'var nickname = htmlDecode(""); '
+            'nick_name: JsDecode("Fallback Account"); '
+            'var nickname = htmlDecode("Body Fake");'
+        )
+        self.assertEqual("Fallback Account", module._extract_account(empty_first_account))
+
+        # Unclosed backslash runs must fail in linear time without ReDoS backtracking.
+        adversarial = (
+            'xnick_name: JsDecode("' + ("\\" * 5000) + 'unclosed '
+            'var nickname = htmlDecode("' + ("\\" * 5000) + 'unclosed '
+            '"nick_name": "' + ("\\" * 5000) + 'unclosed'
+        )
+        self.assertEqual("", module._extract_account(adversarial))
 
         noisy_ts = (
             'myvar ct = "1111111111"; '
+            '$ct = "1111111112"; '
             'last_create_time: "2222222222"; '
+            '$create_time: 2222222223; '
             'var ct = "1795086100";'
         )
         self.assertEqual(1795086100, module._extract_timestamp(noisy_ts))
 
-        quoted_ts = 'prev_create_time: 1111111111, "create_time": "1795086100"'
+        quoted_ts = (
+            'prev_create_time: 1111111111, '
+            '$create_time: 1111111112, '
+            '"create_time": "1795086100"'
+        )
         self.assertEqual(1795086100, module._extract_timestamp(quoted_ts))
 
     def test_code_table_gutter_line_numbers_excluded_from_char_count(self):
@@ -2515,6 +2540,29 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         )
         real_text = module._renderable_text_content(real_doc)
         self.assertEqual("deff():return1", module._WHITESPACE_RE.sub("", real_text))
+
+        # Nested code table inside an outer data table: outer renderer must not
+        # emit the inner table's rows or gutter numbers as outer table rows.
+        nested_doc = real_lxml_html.fromstring(
+            "<div><table>"
+            "<thead><tr><th>Example</th></tr></thead>"
+            "<tbody><tr><td>"
+            "<table><tbody><tr>"
+            "<td><section><span>90</span><br><span>91</span></section></td>"
+            "<td style='font-family: Consolas, monospace;'>"
+            "<section><span>x = 1</span><br><span>y = 2</span></section>"
+            "</td>"
+            "</tr></tbody></table>"
+            "</td></tr></tbody>"
+            "</table></div>"
+        )
+        nested_text = module._WHITESPACE_RE.sub("", module._renderable_text_content(nested_doc))
+        self.assertEqual("Examplex=1y=2", nested_text)
+        nested_md = module.MarkdownConverter({}).convert(nested_doc)
+        self.assertNotIn("90", nested_md)
+        self.assertIn("Example", nested_md)
+        self.assertIn("x = 1", nested_md)
+        self.assertEqual(3, len(nested_md.splitlines()))
 
     def test_detect_code_language_visits_shared_subtrees_once_and_preserves_priority(self):
         module = _load_fetch_module()
