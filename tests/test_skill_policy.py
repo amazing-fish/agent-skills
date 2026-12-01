@@ -401,8 +401,9 @@ class SkillPolicyTests(unittest.TestCase):
             "explicitly disclose dismissed low-risk items in the `report-for-human` report",
             "at most 2 incremental review/fix rounds",
             "Hard-blocking residuals",
+            "verified public-contract violation, breaking regression, or unverified Critical/Major finding",
             "keep the blocking thread unresolved and the PR marked blocked",
-            "including non-blocking Major, Minor/Nit, architectural, or out-of-scope items",
+            "including verified non-hard-blocking Major, Minor/Nit, architectural, or out-of-scope items",
             "new follow-up Issue",
             "instead of endlessly patching or silently halting",
         ):
