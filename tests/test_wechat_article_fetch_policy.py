@@ -2175,9 +2175,11 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             def __init__(self):
                 self.closed = False
                 self.responses = []
+                self.thread_ids = set()
 
             def get(self, url, **kwargs):
                 nonlocal active, peak_active
+                self.thread_ids.add(threading.get_ident())
                 with lock:
                     active += 1
                     peak_active = max(peak_active, active)
@@ -2246,8 +2248,19 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             self.assertIn("img5.png", warnings[1])
             self.assertGreaterEqual(peak_active, 2)
             self.assertLessEqual(peak_active, module.ASSET_DOWNLOAD_WORKERS)
-            self.assertEqual(6, len(created_sessions))
-            self.assertEqual(6, len({id(sess) for sess in created_sessions}))
+            self.assertGreaterEqual(len(created_sessions), 2)
+            self.assertLessEqual(len(created_sessions), module.ASSET_DOWNLOAD_WORKERS)
+            self.assertEqual(
+                len(created_sessions),
+                len({id(sess) for sess in created_sessions}),
+            )
+            self.assertTrue(
+                all(len(sess.thread_ids) == 1 for sess in created_sessions)
+            )
+            self.assertEqual(
+                6,
+                sum(len(sess.responses) for sess in created_sessions),
+            )
             self.assertTrue(all(sess.closed for sess in created_sessions))
             self.assertTrue(
                 all(resp.closed for sess in created_sessions for resp in sess.responses)
@@ -2413,6 +2426,134 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual("PARSE_FAILED", payload["error_code"])
         self.assertIn("python -m pip install requests lxml", payload["message"])
+
+    def test_metadata_extractors_enforce_word_boundaries_and_skip_partial_matches(self):
+        module = _load_fetch_module()
+
+        noisy_account = (
+            'myvar nickname = htmlDecode("Wrong1"); '
+            'other_nick_name: JsDecode("Wrong2"); '
+            'var nickname = htmlDecode("Real Account");'
+        )
+        self.assertEqual("Real Account", module._extract_account(noisy_account))
+
+        quoted_account = 'x_nick_name": "Wrong", "nick_name": "Quoted Account"'
+        self.assertEqual("Quoted Account", module._extract_account(quoted_account))
+
+        noisy_ts = (
+            'myvar ct = "1111111111"; '
+            'last_create_time: "2222222222"; '
+            'var ct = "1795086100";'
+        )
+        self.assertEqual(1795086100, module._extract_timestamp(noisy_ts))
+
+        quoted_ts = 'prev_create_time: 1111111111, "create_time": "1795086100"'
+        self.assertEqual(1795086100, module._extract_timestamp(quoted_ts))
+
+    def test_code_table_gutter_line_numbers_excluded_from_char_count(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return [c for c in self._children if c.tag == "tr"]
+                return []
+
+        code_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", children=[Node("p", text="90"), Node("p", text="91")]),
+                        Node(
+                            "td",
+                            attrs={"style": "font-family: Consolas, monospace;"},
+                            children=[Node("p", text="x=1"), Node("p", text="y=2")],
+                        ),
+                    ],
+                )
+            ],
+        )
+        data_table = Node(
+            "table",
+            children=[
+                Node("tr", children=[Node("td", text="1"), Node("td", text="Alice")]),
+                Node("tr", children=[Node("td", text="2"), Node("td", text="Bob")]),
+            ],
+        )
+        code_text = module._renderable_text_content(Node("div", children=[code_table]))
+        self.assertEqual("x=1y=2", module._WHITESPACE_RE.sub("", code_text))
+
+        data_text = module._renderable_text_content(Node("div", children=[data_table]))
+        self.assertEqual("1Alice2Bob", module._WHITESPACE_RE.sub("", data_text))
+
+        try:
+            from lxml import html as real_lxml_html
+        except ImportError:
+            return
+        real_doc = real_lxml_html.fromstring(
+            "<div><table><tbody><tr>"
+            "<td><section><span>90</span><br><span>91</span></section></td>"
+            "<td style='font-family: Consolas, monospace;'>"
+            "<section><span>def f():</span><br><span>    return 1</span></section>"
+            "</td>"
+            "</tr></tbody></table></div>"
+        )
+        real_text = module._renderable_text_content(real_doc)
+        self.assertEqual("deff():return1", module._WHITESPACE_RE.sub("", real_text))
+
+    def test_detect_code_language_visits_shared_subtrees_once_and_preserves_priority(self):
+        module = _load_fetch_module()
+        iter_counts = {}
+
+        class TrackedNode:
+            def __init__(self, tag, children=(), attrs=None):
+                self.tag = tag
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                iter_counts[id(self)] = iter_counts.get(id(self), 0) + 1
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+        code_el = TrackedNode("code", attrs={"class": "language-python"})
+        pre_el = TrackedNode("pre", children=[code_el], attrs={"class": "language-bash"})
+        right_cell = TrackedNode("td", children=[pre_el])
+        left_cell = TrackedNode("td")
+        row = TrackedNode("tr", children=[left_cell, right_cell])
+        table = TrackedNode("table", children=[row], attrs={"class": "language-text"})
+
+        self.assertEqual("python", module._detect_code_language(right_cell, row, table))
+        self.assertEqual(1, iter_counts[id(right_cell)])
+        self.assertEqual(1, iter_counts[id(pre_el)])
+        self.assertEqual(1, iter_counts[id(code_el)])
+
+        table_with_data_lang = TrackedNode(
+            "table",
+            children=[row],
+            attrs={"data-lang": "rust", "class": "language-text"},
+        )
+        self.assertEqual(
+            "rust",
+            module._detect_code_language(right_cell, row, table_with_data_lang),
+        )
 
 
 if __name__ == "__main__":
