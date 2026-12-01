@@ -10,7 +10,7 @@ Treat GitHub remote state as authoritative. Preserve unrelated work and never co
 ## Establish scope and mode
 
 1. Inspect repository instructions, ownership, default branch, working tree, relevant Issues/PRs, checks, and docs.
-2. For a user-owned repository, create a ready-for-review PR without extra approval. For external upstreams, work only in the user's fork and obtain approval before creating an upstream Issue, opening a Draft upstream PR, or otherwise contacting maintainers.
+2. For a user-owned repository (verified via `gh repo view` / `gh auth status` that the repository owner matches the user's account), create a ready-for-review PR without extra approval. For external upstreams, work only in the user's fork and obtain approval before creating an upstream Issue, opening a Draft upstream PR, or otherwise contacting maintainers.
 3. **Executor identity (`执行者`):** When multiple schedulers or agents share one repository account, always state `执行者: <name>` in PR descriptions, Issue/PR comments, progress updates, and human reports:
    - Antigravity `neon` scheduler → `氖基米` (`氖基米 (neon)`)
    - Antigravity `carbon` scheduler → `碳基米` (`碳基米 (carbon)`)
@@ -113,11 +113,11 @@ Require all of the following:
 
 In default mode for a user-owned repository, once all merge gates pass with no confirmed medium-or-higher risk or unresolved decision, merge the PR directly without waiting for an extra human merge-approval turn. When manual merge approval is explicitly requested, or when a blocking risk, conflict, or unresolved decision requires human review, present the report for the current base and HEAD and request approval naming that PR, base SHA, and HEAD SHA; any base or HEAD change invalidates the report and approval. Merge only in a later user turn. External upstream repositories always require explicit human approval before merge or maintainer contact. In automatic staging mode, stage only when the report says `建议合入` with no confirmed medium-or-higher risk or unresolved decision. Automatic staging never authorizes merging.
 
-Immediately before merging, require base and HEAD to equal the verified and reported SHAs (and approved SHAs when manual approval applies), then recheck PR state, checks, threads, and mergeability; fail the precheck if any review thread remains unresolved. Never bypass protection or force-push.
+Immediately before merging, require base and HEAD to equal the verified and reported SHAs (and approved SHAs when manual approval applies), then recheck PR state, checks, threads, and mergeability; fail the precheck if any review thread remains unresolved. On the merge operation itself, pass `--match-head-commit <HEAD_SHA>` (or the equivalent GitHub Merge API `sha` condition) so the merge fails atomically if HEAD changes after the precheck. Never bypass protection or force-push.
 
 ## Reconcile and continue
 
-1. If merged, verify it landed, sync the local default branch (and global installed skills when this repository updates skills), refresh the `report-for-human` deliverable (Mode B `handoff` when landing), and return clickable PR and merge-commit URLs. If staged, keep the PR unmerged and record its URL, exact HEAD, and dependencies.
+1. If merged, verify the merge commit landed, fast-forward the local default branch to that landed commit (and when this repository updates skills, sync global installed skills from that landed checkout and verify the update succeeded), refresh the `report-for-human` deliverable (Mode B `handoff` when landing), and return clickable PR and merge-commit URLs. If staged, keep the PR unmerged and record its URL, exact HEAD, and dependencies.
 2. Close or update the Issue only for landed work and within the user's authorization; keep staged Issues open. Return the Issue URL and residual work.
 3. Update docs when commands, contracts, schemas, defaults, operations, safety boundaries, or user-visible behavior change.
 4. After every two merged feature Issues, or two staged feature Issues in automatic staging mode, refresh roadmap/status docs and reconcile related Issues. Label unmerged work as `staged` and link its PR and exact HEAD.

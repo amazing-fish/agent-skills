@@ -30,6 +30,9 @@ MERGE_GATE_POLICIES = {
     "merge_uses_verified_shas": (
         "require base and HEAD to equal the verified and reported SHAs"
     ),
+    "merge_binds_head_commit_atomically": (
+        "pass `--match-head-commit <HEAD_SHA>`"
+    ),
     "unresolved_thread_fails_precheck": (
         "fail the precheck if any review thread remains unresolved."
     ),
