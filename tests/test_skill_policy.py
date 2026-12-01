@@ -403,15 +403,18 @@ class SkillPolicyTests(unittest.TestCase):
             "Hard-blocking residuals",
             "verified public-contract violation, breaking regression, or unverified Critical/Major finding",
             "keep the blocking thread unresolved and the PR marked blocked",
-            "including verified non-hard-blocking Major, Minor/Nit, architectural, or out-of-scope items",
+            "Verified non-hard-blocking Major residuals",
             "new follow-up Issue",
             "instead of endlessly patching or silently halting",
+            "Non-blocking Minor/Nit/Trivial residuals",
+            "do not open a follow-up Issue",
         ):
             with self.subTest(workflow_policy=required_policy):
                 self.assertIn(required_policy, resolve_section)
 
         for required_readme in (
             "按第一性原理评估",
+            "非阻塞 Minor/Nit",
             "最多执行 2 轮增量 Review",
             "新建独立跟踪 Issue",
         ):
