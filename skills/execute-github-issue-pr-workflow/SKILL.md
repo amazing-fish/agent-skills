@@ -16,9 +16,10 @@ Treat GitHub remote state as authoritative. Preserve unrelated work and never co
    - Antigravity `carbon` scheduler → `碳基米` (`碳基米 (carbon)`)
    - Other runtimes/agents → use their explicit runtime/machine/agent label (never guess an unverified scheduler).
 4. Reuse an existing Issue when it covers the work; otherwise create one before non-trivial implementation where authorized. Keep scope and acceptance criteria bounded.
-4. Use neutral links such as `Refs #N` unless automatic Issue closure is explicitly authorized.
-5. Use default approval mode unless the user explicitly enables automatic staging mode:
-   - **Default:** stop after review and diff evidence; merging requires a later explicit approval for the current PR and exact HEAD, and only then may the next Issue start.
+5. Use neutral links such as `Refs #N` unless automatic Issue closure is explicitly authorized.
+6. Use default direct-merge mode for user-owned repositories unless the user explicitly requests manual merge approval or enables automatic staging mode:
+   - **Default (direct merge after gates pass):** in a user-owned repository, once all merge gates pass (local verification, completed AI review on the current HEAD with zero unresolved threads, no blocking risk or conflict, and visual report generated), merge the PR directly without waiting for an extra human merge-approval turn, then reconcile the Issue and proceed. Stop for human decision whenever a hard-blocking residual, medium-or-higher risk, conflict, unresolved decision, or external-upstream boundary applies.
+   - **Manual approval (when explicitly requested):** stop after review and diff evidence; merging requires a later explicit approval naming the current PR, base SHA, and exact HEAD SHA.
    - **Automatic staging:** a reviewed low-risk PR stays open and unmerged while the next Issue starts. Branch independent follow-ups from the current default branch; stack only genuine dependencies and record their order. Stop for human direction when risk appears, PRs conflict, the vision is complete, or the actionable queue is empty.
 
 ## Run the optional goal-prompt preflight
@@ -93,14 +94,14 @@ Evaluate every reviewer finding from **first principles** before editing code—
    - **Dismiss with rationale:** non-blocking Minor/Nit findings, low-risk extreme edge cases, spec-purism nits, or subjective style preferences → leave the code untouched, reply on the PR thread with the first-principles rationale (impact, likelihood, and why avoiding patch churn is better), resolve the thread, and explicitly disclose dismissed low-risk items in the `report-for-human` report so the human reviewer retains final discretion (do not open a follow-up Issue for non-blocking Minor/Nit items).
 2. **Bounded incremental review cap (at most 2 incremental review rounds):** after the initial review, execute **at most 2 incremental review/fix rounds** on the same PR to prevent AI-to-AI patch creep. Once 2 incremental rounds have completed, do not push additional patch commits to the PR:
    - **Hard-blocking residuals:** a genuine **Blocker, security vulnerability, data-loss/corruption risk, verified public-contract violation, breaking regression, or unverified Critical/Major finding** keeps the PR blocked after 2 incremental rounds—file a dedicated tracking Issue documenting root cause and scope, keep the blocking thread unresolved and the PR marked blocked, and escalate to human decision rather than looping.
-   - **Verified non-hard-blocking Major residuals:** verify first that no hard-blocking defect is hidden, then file a **new follow-up Issue** instead of endlessly patching or silently halting—link the new Issue in each residual thread, resolve those threads, explicitly disclose the deferred Major items and follow-up Issue in the `report-for-human` report, and proceed directly to human approval.
-   - **Non-blocking Minor/Nit/Trivial residuals:** do not open a follow-up Issue; dismiss normally with a brief first-principles rationale, resolve the thread, disclose in `report-for-human`, and proceed directly to human approval.
+   - **Verified non-hard-blocking Major residuals:** verify first that no hard-blocking defect is hidden, then file a **new follow-up Issue** instead of endlessly patching or silently halting—link the new Issue in each residual thread, resolve those threads, explicitly disclose the deferred Major items and follow-up Issue in the `report-for-human` report, and proceed directly to the merge gate.
+   - **Non-blocking Minor/Nit/Trivial residuals:** do not open a follow-up Issue; dismiss normally with a brief first-principles rationale, resolve the thread, disclose in `report-for-human`, and proceed directly to the merge gate.
 3. Split risky or scope-changing work; create a follow-up Issue for Major architectural or out-of-scope findings.
 4. Resolve threads only after the fix, follow-up Issue link, or first-principles rationale is verified. Re-check current comments, checks, conflicts, acceptance criteria, and docs before declaring readiness.
 
 ## Gate merge or staging
 
-Never merge a PR in the same assistant turn that created it. A timer or auto-merge setting cannot bypass this boundary.
+Never merge a PR before all merge gates pass for the current HEAD. A timer or auto-merge setting cannot bypass this boundary.
 
 Require all of the following:
 
@@ -110,13 +111,13 @@ Require all of the following:
 - validation and docs match the current code;
 - the installed `report-for-human` skill produces a report for the current diff.
 
-In default mode, present the report for the current base and HEAD and request approval naming that PR, base SHA, and HEAD SHA; any base or HEAD change invalidates the report and approval. Merge only in a later user turn. In automatic staging mode, stage only when the report says `建议合入` with no confirmed medium-or-higher risk or unresolved decision. Automatic staging never authorizes merging.
+In default mode for a user-owned repository, once all merge gates pass with no confirmed medium-or-higher risk or unresolved decision, merge the PR directly without waiting for an extra human merge-approval turn. When manual merge approval is explicitly requested, or when a blocking risk, conflict, or unresolved decision requires human review, present the report for the current base and HEAD and request approval naming that PR, base SHA, and HEAD SHA; any base or HEAD change invalidates the report and approval. Merge only in a later user turn. External upstream repositories always require explicit human approval before merge or maintainer contact. In automatic staging mode, stage only when the report says `建议合入` with no confirmed medium-or-higher risk or unresolved decision. Automatic staging never authorizes merging.
 
-Immediately before an authorized merge, require base and HEAD to equal the reported and approved SHAs, then recheck PR state, checks, threads, and mergeability; fail the precheck if any review thread remains unresolved. Never bypass protection or force-push.
+Immediately before merging, require base and HEAD to equal the verified and reported SHAs (and approved SHAs when manual approval applies), then recheck PR state, checks, threads, and mergeability; fail the precheck if any review thread remains unresolved. Never bypass protection or force-push.
 
 ## Reconcile and continue
 
-1. If merged, verify it landed and return clickable PR and merge-commit URLs. If staged, keep the PR unmerged and record its URL, exact HEAD, and dependencies.
+1. If merged, verify it landed, sync the local default branch (and global installed skills when this repository updates skills), refresh the `report-for-human` deliverable (Mode B `handoff` when landing), and return clickable PR and merge-commit URLs. If staged, keep the PR unmerged and record its URL, exact HEAD, and dependencies.
 2. Close or update the Issue only for landed work and within the user's authorization; keep staged Issues open. Return the Issue URL and residual work.
 3. Update docs when commands, contracts, schemas, defaults, operations, safety boundaries, or user-visible behavior change.
 4. After every two merged feature Issues, or two staged feature Issues in automatic staging mode, refresh roadmap/status docs and reconcile related Issues. Label unmerged work as `staged` and link its PR and exact HEAD.

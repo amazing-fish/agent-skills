@@ -8,26 +8,30 @@ SKILL_PATH = (
 )
 MERGE_GATE_HEADING = "## Gate merge or staging"
 MERGE_GATE_POLICIES = {
-    "same_turn_merge_prohibited": (
-        "Never merge a PR in the same assistant turn that created it."
-    ),
-    "timer_or_auto_merge_cannot_bypass": (
+    "review_gates_cannot_be_bypassed": (
+        "Never merge a PR before all merge gates pass for the current HEAD. "
         "A timer or auto-merge setting cannot bypass this boundary."
     ),
-    "approval_names_pr_base_and_head": (
-        "request approval naming that PR, base SHA, and HEAD SHA"
+    "default_direct_merge_after_gates_pass": (
+        "In default mode for a user-owned repository, once all merge gates pass "
+        "with no confirmed medium-or-higher risk or unresolved decision, merge "
+        "the PR directly without waiting for an extra human merge-approval turn."
     ),
-    "base_or_head_change_invalidates_approval": (
-        "any base or HEAD change invalidates the report and approval"
-    ),
-    "default_mode_requires_later_user_turn": (
-        "Merge only in a later user turn."
+    "manual_approval_mode_preserves_sha_gate": (
+        "When manual merge approval is explicitly requested, or when a blocking "
+        "risk, conflict, or unresolved decision requires human review, present "
+        "the report for the current base and HEAD and request approval naming "
+        "that PR, base SHA, and HEAD SHA; any base or HEAD change invalidates "
+        "the report and approval. Merge only in a later user turn."
     ),
     "automatic_staging_never_authorizes_merge": (
         "Automatic staging never authorizes merging."
     ),
-    "merge_uses_reported_and_approved_shas": (
-        "require base and HEAD to equal the reported and approved SHAs"
+    "merge_uses_verified_shas": (
+        "require base and HEAD to equal the verified and reported SHAs"
+    ),
+    "unresolved_thread_fails_precheck": (
+        "fail the precheck if any review thread remains unresolved."
     ),
     "protection_and_force_push_cannot_be_bypassed": (
         "Never bypass protection or force-push."
@@ -60,7 +64,7 @@ class MergeGatePolicyTests(unittest.TestCase):
     def setUpClass(cls):
         cls.skill = SKILL_PATH.read_text(encoding="utf-8")
 
-    def test_human_merge_decision_policies_are_in_merge_gate(self):
+    def test_merge_gate_policies_are_in_merge_gate(self):
         self.assertEqual(set(), _missing_merge_gate_policies(self.skill))
 
     def test_deleting_each_merge_gate_policy_is_detected(self):
