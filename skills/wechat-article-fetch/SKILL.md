@@ -15,7 +15,7 @@ Run the bundled script without a shell wrapper:
 python <skill-dir>/scripts/fetch_mp_article.py <url> [--assets] [--refresh] [--out <dir>]
 ```
 
-- Omit `--out` to write under `%LOCALAPPDATA%\mp-article-cache\<sn>\`. Never redirect output into the current repository or another project directory.
+- Omit `--out` to write under the platform cache directory: Windows `%LOCALAPPDATA%\mp-article-cache\<sn>\`, macOS `~/Library/Caches/mp-article-cache/<sn>/`, Linux `${XDG_CACHE_HOME:-~/.cache}/mp-article-cache/<sn>/`, or `<MP_ARTICLE_CACHE_DIR>/<sn>/` when `MP_ARTICLE_CACHE_DIR` is set. Never redirect output into the current repository or another project directory.
 - Add `--assets` only when local image files are needed. Otherwise preserve remote image URLs.
 - Add `--refresh` only when the caller explicitly needs a fresh network copy. Normal calls reuse the cache.
 - Treat stdout as a machine interface: parse its single JSON object. Treat stderr as diagnostic logging.
@@ -41,6 +41,6 @@ python <skill-dir>/scripts/fetch_mp_article.py <url> [--assets] [--refresh] [--o
 | `EXPIRED_LINK` | The link is invalid, expired, or reports a parameter error. | Give up for this URL and ask for a fresh article link. |
 | `EMPTY_CONTENT` | No non-empty `div#js_content` article body was found. | Do not archive. Retry once with `--refresh` only if a transient page is plausible; otherwise request another source. |
 | `NETWORK` | The request failed after bounded network retries or returned an unusable HTTP status. | Retry later. Preserve the same URL; use `--refresh` only when bypassing an existing valid cache is intentional. |
-| `PARSE_FAILED` | The page or requested output could not satisfy the extraction contract. | Do not retry repeatedly. Preserve stderr and the error message, then escalate for parser maintenance or correct the output location. |
+| `PARSE_FAILED` | Missing runtime dependencies (`requests`/`lxml`), or the page or requested output could not satisfy the extraction contract. | Do not retry repeatedly. Install missing dependencies if indicated, or preserve stderr and the error message and escalate for parser maintenance or correct the output location. |
 
 Never weaken these error boundaries to make a downstream capture succeed. In particular, never archive a deletion, verification, rate-limit, or parameter-error page as article text.
