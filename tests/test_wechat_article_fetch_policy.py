@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
-import time
 import types
 import unittest
 from unittest import mock
@@ -149,6 +148,7 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             profile = Path(temporary)
             local_app_data = profile / "AppData" / "Local"
             with (
+                mock.patch.object(module.sys, "platform", "win32"),
                 mock.patch.dict(
                     module.os.environ,
                     {"LOCALAPPDATA": str(local_app_data)},
@@ -1893,6 +1893,35 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 )
             ],
         )
+        isolated_inline_code_status_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", text="1"),
+                        Node("td", children=[Node("code", text="E42")]),
+                    ],
+                ),
+                Node(
+                    "tr",
+                    children=[Node("td", text="2"), Node("td", text="Resolved")],
+                ),
+            ],
+        )
+        huge_digits = "9" * 4301
+        huge_digit_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", text=huge_digits),
+                        Node("td", text="value"),
+                    ],
+                )
+            ],
+        )
 
         self.assertEqual(
             "| Line | Expr |\n| --- | --- |\n| 1 | x = 1 |",
@@ -1909,6 +1938,14 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         self.assertEqual(
             "|  |\n| --- |\n| Notice box |",
             converter.convert(Node("div", children=[single_cell_notice])),
+        )
+        self.assertEqual(
+            "|  |  |\n| --- | --- |\n| 1 | `E42` |\n| 2 | Resolved |",
+            converter.convert(Node("div", children=[isolated_inline_code_status_table])),
+        )
+        self.assertEqual(
+            f"|  |  |\n| --- | --- |\n| {huge_digits} | value |",
+            converter.convert(Node("div", children=[huge_digit_table])),
         )
 
     def test_inline_spans_in_headings_and_paragraphs_do_not_trigger_spurious_list_escapes(
@@ -1962,6 +1999,24 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                     ],
                 ),
                 Node(
+                    "p",
+                    text="Intro",
+                    children=[
+                        Node("br"),
+                        Node("span", text="="),
+                        Node("span", text="="),
+                    ],
+                ),
+                Node(
+                    "p",
+                    text="Intro2",
+                    children=[
+                        Node("br"),
+                        Node("span", text="-"),
+                        Node("span", text="-"),
+                    ],
+                ),
+                Node(
                     "ul",
                     children=[
                         Node(
@@ -1985,6 +2040,10 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             "1\\. line start escaped\n\n"
             "Hello  \n"
             "1\\. after br escaped\n\n"
+            "Intro  \n"
+            "\\=\\=\n\n"
+            "Intro2  \n"
+            "\\-\\-\n\n"
             "- ▍1. list item",
             rendered,
         )
@@ -2027,7 +2086,11 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
 
                 with (
                     mock.patch.object(module.sys, "platform", "darwin"),
-                    mock.patch.dict(module.os.environ, {}, clear=True),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {"LOCALAPPDATA": str(local_app_data)},
+                        clear=True,
+                    ),
                 ):
                     self.assertEqual(
                         (home / "Library" / "Caches" / "mp-article-cache" / "sn1").resolve(),
@@ -2038,12 +2101,28 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                     mock.patch.object(module.sys, "platform", "linux"),
                     mock.patch.dict(
                         module.os.environ,
-                        {"XDG_CACHE_HOME": str(xdg)},
+                        {
+                            "LOCALAPPDATA": str(local_app_data),
+                            "XDG_CACHE_HOME": str(xdg),
+                        },
                         clear=True,
                     ),
                 ):
                     self.assertEqual(
                         (xdg / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "linux"),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {"XDG_CACHE_HOME": "~/relative-xdg"},
+                        clear=True,
+                    ),
+                ):
+                    self.assertEqual(
+                        (home / ".cache" / "mp-article-cache" / "sn1").resolve(),
                         module.choose_output_dir("sn1", None),
                     )
 
@@ -2074,6 +2153,9 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
         active = 0
         peak_active = 0
         created_sessions = []
+        overlap_observed = threading.Event()
+        img5_completed = threading.Event()
+        sync_failures = []
 
         class FakeResponse:
             def __init__(self, url, status_code, content_type, body):
@@ -2099,16 +2181,19 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 with lock:
                     active += 1
                     peak_active = max(peak_active, active)
+                    if active >= 2:
+                        overlap_observed.set()
                 try:
-                    # Make URL #2 fail slower than URL #5 to verify deterministic warning order.
+                    if url.endswith("img1.png") or url.endswith("img3.jpg"):
+                        if not overlap_observed.wait(timeout=5.0):
+                            sync_failures.append(f"overlap timeout on {url}")
                     if url.endswith("img2.png"):
-                        time.sleep(0.08)
+                        if not img5_completed.wait(timeout=5.0):
+                            sync_failures.append("img5 completion timeout on img2")
                         resp = FakeResponse(url, 404, "text/plain", b"")
                     elif url.endswith("img5.png"):
-                        time.sleep(0.01)
                         resp = FakeResponse(url, 403, "text/plain", b"")
                     else:
-                        time.sleep(0.05)
                         ctype = (
                             "image/jpeg"
                             if url.endswith(".jpg")
@@ -2120,6 +2205,8 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                     self.responses.append(resp)
                     return resp
                 finally:
+                    if url.endswith("img5.png"):
+                        img5_completed.set()
                     with lock:
                         active -= 1
 
@@ -2144,6 +2231,7 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 reuse_existing=False,
             )
 
+            self.assertEqual([], sync_failures)
             self.assertEqual(
                 {
                     "https://mmbiz.qpic.cn/img1.png": "assets/001.png",
@@ -2176,27 +2264,31 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
     def test_download_assets_multi_url_keeps_mock_session_compatibility(self):
         module = _load_fetch_module()
 
-        class FakeResponse:
-            def __init__(self, url, ctype):
+        class StatefulResponse:
+            def __init__(self, session, url, ctype):
+                self._session = session
                 self.url = url
                 self.status_code = 200
                 self.headers = {"Content-Type": ctype}
                 self.closed = False
 
             def iter_content(self, *, chunk_size):
-                yield b"img-bytes"
+                # Reads mutable state on the shared session to ensure sequential execution.
+                yield self._session.active_payload
 
             def close(self):
                 self.closed = True
 
-        class CustomMockSession:
+        class StatefulCustomMockSession:
             def __init__(self):
                 self.calls = []
+                self.active_payload = b""
 
             def get(self, url, **kwargs):
                 self.calls.append(url)
+                self.active_payload = url.encode("utf-8")
                 ctype = "image/png" if url.endswith(".png") else "image/jpeg"
-                return FakeResponse(url, ctype)
+                return StatefulResponse(self, url, ctype)
 
         with (
             tempfile.TemporaryDirectory() as temporary,
@@ -2206,7 +2298,8 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 side_effect=AssertionError("mock session must be reused"),
             ),
         ):
-            session = CustomMockSession()
+            assets_dir = Path(temporary) / "assets"
+            session = StatefulCustomMockSession()
             asset_map, warnings = module.download_assets(
                 session,
                 [
@@ -2214,20 +2307,32 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                     "https://mmbiz.qpic.cn/b.png",
                     "https://mmbiz.qpic.cn/c.jpg",
                 ],
-                Path(temporary) / "assets",
+                assets_dir,
                 reuse_existing=False,
             )
 
-        self.assertEqual(
-            {
-                "https://mmbiz.qpic.cn/a.jpg": "assets/001.jpg",
-                "https://mmbiz.qpic.cn/b.png": "assets/002.png",
-                "https://mmbiz.qpic.cn/c.jpg": "assets/003.jpg",
-            },
-            asset_map,
-        )
-        self.assertEqual([], warnings)
-        self.assertEqual(3, len(session.calls))
+            self.assertEqual(
+                {
+                    "https://mmbiz.qpic.cn/a.jpg": "assets/001.jpg",
+                    "https://mmbiz.qpic.cn/b.png": "assets/002.png",
+                    "https://mmbiz.qpic.cn/c.jpg": "assets/003.jpg",
+                },
+                asset_map,
+            )
+            self.assertEqual([], warnings)
+            self.assertEqual(3, len(session.calls))
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/a.jpg",
+                (assets_dir / "001.jpg").read_bytes(),
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/b.png",
+                (assets_dir / "002.png").read_bytes(),
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/c.jpg",
+                (assets_dir / "003.jpg").read_bytes(),
+            )
 
     def test_missing_runtime_dependencies_emit_parse_failed_json(self):
         module = _load_fetch_module()
@@ -2243,6 +2348,7 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 with (
                     mock.patch.object(module, "requests", req_val),
                     mock.patch.object(module, "lxml_html", lxml_val),
+                    mock.patch.dict(module._DEPENDENCY_IMPORT_ERRORS, {}, clear=True),
                     mock.patch.object(module.sys, "stdout", fake_stdout),
                 ):
                     exit_code = module.main(["https://mp.weixin.qq.com/s/dep_check"])
@@ -2254,6 +2360,27 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                 self.assertIn(expected_cmd, payload["message"])
                 for pkg in expected_names:
                     self.assertIn(pkg, payload["message"])
+
+        # Broken dependency load error (e.g. missing DLL or transitive dep) preserves diagnostic
+        # without falsely instructing `pip install lxml`.
+        buffer = io.BytesIO()
+        fake_stdout = types.SimpleNamespace(buffer=buffer)
+        with (
+            mock.patch.object(module, "lxml_html", None),
+            mock.patch.dict(
+                module._DEPENDENCY_IMPORT_ERRORS,
+                {"lxml": (False, "DLL load failed while importing etree")},
+                clear=True,
+            ),
+            mock.patch.object(module.sys, "stdout", fake_stdout),
+        ):
+            exit_code = module.main(["https://mp.weixin.qq.com/s/broken_dll"])
+        self.assertEqual(1, exit_code)
+        payload = json.loads(buffer.getvalue().decode("utf-8"))
+        self.assertFalse(payload["ok"])
+        self.assertEqual("PARSE_FAILED", payload["error_code"])
+        self.assertIn("DLL load failed while importing etree", payload["message"])
+        self.assertNotIn("pip install lxml", payload["message"])
 
         # Also verify fresh import with blocked requests/lxml does not raise ModuleNotFoundError.
         module_name = "_wechat_missing_deps_import_target"

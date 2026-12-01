@@ -20,17 +20,34 @@ import textwrap
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
+def _is_missing_target_module(exc: ImportError, target: str) -> bool:
+    if not isinstance(exc, ModuleNotFoundError):
+        return False
+    missing_name = exc.name or ""
+    return missing_name == target or missing_name.startswith(f"{target}.")
+
+
+_DEPENDENCY_IMPORT_ERRORS: dict[str, tuple[bool, str]] = {}
+
 try:
     import requests
-except ImportError:
+except ImportError as exc:
     requests = None  # type: ignore[assignment]
+    _DEPENDENCY_IMPORT_ERRORS["requests"] = (
+        _is_missing_target_module(exc, "requests"),
+        str(exc),
+    )
 
 try:
     from lxml import etree
     from lxml import html as lxml_html
-except ImportError:
+except ImportError as exc:
     etree = None  # type: ignore[assignment]
     lxml_html = None  # type: ignore[assignment]
+    _DEPENDENCY_IMPORT_ERRORS["lxml"] = (
+        _is_missing_target_module(exc, "lxml"),
+        str(exc),
+    )
 
 
 USER_AGENT = (
@@ -150,18 +167,35 @@ class FetchError(Exception):
 
 def _ensure_runtime_dependencies() -> None:
     missing: list[str] = []
-    if requests is None:
-        missing.append("requests")
-    if etree is None or lxml_html is None:
-        missing.append("lxml")
+    failed: list[str] = []
+    for name, unavailable in (
+        ("requests", requests is None),
+        ("lxml", etree is None or lxml_html is None),
+    ):
+        if not unavailable:
+            continue
+        recorded = _DEPENDENCY_IMPORT_ERRORS.get(name)
+        if recorded is None or recorded[0]:
+            missing.append(name)
+        else:
+            failed.append(f"{name} ({recorded[1]})")
+
+    if not missing and not failed:
+        return
+
+    parts: list[str] = []
     if missing:
         joined = ", ".join(missing)
         install_args = " ".join(missing)
-        raise FetchError(
-            "PARSE_FAILED",
+        parts.append(
             f"Missing required Python dependencies: {joined}. "
-            f"Install them with: python -m pip install {install_args}",
+            f"Install them with: python -m pip install {install_args}"
         )
+    if failed:
+        parts.append(
+            f"Failed to import required Python dependencies: {'; '.join(failed)}."
+        )
+    raise FetchError("PARSE_FAILED", " ".join(parts))
 
 
 @dataclass
@@ -264,17 +298,19 @@ def _default_cache_root() -> Path:
     if override:
         return Path(override).expanduser()
 
-    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app_data:
-        return Path(local_app_data).expanduser() / "mp-article-cache"
-
     if sys.platform == "win32":
-        return Path.home() / "AppData" / "Local" / "mp-article-cache"
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        base = (
+            Path(local_app_data).expanduser()
+            if local_app_data
+            else Path.home() / "AppData" / "Local"
+        )
+        return base / "mp-article-cache"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "mp-article-cache"
 
     xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
-    xdg_path = Path(xdg_cache).expanduser() if xdg_cache else None
+    xdg_path = Path(xdg_cache) if xdg_cache else None
     base = (
         xdg_path
         if xdg_path is not None and xdg_path.is_absolute()
@@ -784,9 +820,12 @@ def _escape_plain_line_markers(value: str) -> str:
         for line in part.splitlines(keepends=True) or [part]:
             body = line.rstrip("\r\n")
             ending = line[len(body) :]
-            if re.fullmatch(r"\s*(?:-\s*){3,}", body):
+            if re.fullmatch(r"\s*(?:-\s*){3,}", body) or re.fullmatch(
+                r"\s*-+\s*",
+                body,
+            ):
                 body = body.replace("-", r"\-")
-            elif re.fullmatch(r"\s*={3,}\s*", body):
+            elif re.fullmatch(r"\s*=+\s*", body):
                 body = body.replace("=", r"\=")
             body = re.sub(r"^(\s*)([-+])(?=\s)", r"\1\\\2", body)
             body = re.sub(r"^(\s*)(\d+)([.)])(?=\s)", r"\1\2\\\3", body)
@@ -935,6 +974,7 @@ def _cell_has_monospace_code_signal(
     *,
     inherited_monospace: bool = False,
     inherited_code_class: bool = False,
+    allow_inline_code: bool = True,
 ) -> bool:
     if inherited_monospace or inherited_code_class:
         return True
@@ -944,16 +984,19 @@ def _cell_has_monospace_code_signal(
             return True
         if _has_monospace_style(element) or _has_code_class(element):
             return True
-    return _cell_is_wrapped_in_tag(cell, "code")
+    return allow_inline_code and _cell_is_wrapped_in_tag(cell, "code")
 
 
 def _normalize_code_block(raw_code: str) -> str:
     text = raw_code.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = len(lines)
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    lines = lines[start:end]
     if not lines:
         return ""
     lines = ["" if not line.strip() else line for line in lines]
@@ -1254,7 +1297,10 @@ class MarkdownConverter:
             return None
         if any(not re.fullmatch(r"\d+", token) for token in tokens):
             return None
-        numbers = [int(token) for token in tokens]
+        try:
+            numbers = [int(token) for token in tokens]
+        except ValueError:
+            return None
         if numbers[0] < 1:
             return None
         expected = list(range(numbers[0], numbers[0] + len(numbers)))
@@ -1319,6 +1365,7 @@ class MarkdownConverter:
                     right_cell,
                     inherited_monospace=row_monospace,
                     inherited_code_class=row_code_class,
+                    allow_inline_code=len(gutter_nums) >= 2,
                 )
                 or row_pre_ws
                 or any(_has_pre_ws(el) for el in _walk_elements(right_cell))
@@ -1370,7 +1417,7 @@ class MarkdownConverter:
             )
             extracted_lines: list[str] = []
             non_empty_rows = 0
-            signal_rows = 0
+            explicit_signal_rows = 0
             for row_node, _, right_cell in code_cells:
                 row_monospace = table_monospace or _has_monospace_style(
                     row_node
@@ -1392,6 +1439,7 @@ class MarkdownConverter:
                             right_cell,
                             inherited_monospace=row_monospace,
                             inherited_code_class=row_code_class,
+                            allow_inline_code=False,
                         )
                         or row_pre_ws
                         or any(
@@ -1399,13 +1447,18 @@ class MarkdownConverter:
                             for el in _walk_elements(right_cell)
                         )
                     ):
-                        signal_rows += 1
+                        explicit_signal_rows += 1
 
-            if not has_table_signal and (
-                non_empty_rows == 0
-                or signal_rows < max(1, (non_empty_rows + 1) // 2)
-            ):
-                return None
+            if not has_table_signal:
+                if non_empty_rows == 0:
+                    return None
+                min_explicit_rows = (
+                    1
+                    if non_empty_rows == 1
+                    else max(2, (non_empty_rows * 2 + 2) // 3)
+                )
+                if explicit_signal_rows < min_explicit_rows:
+                    return None
 
             code = _normalize_code_block("\n".join(extracted_lines))
             if not code:
@@ -1817,6 +1870,16 @@ def download_assets(
             isolated_session=session is None,
         )
         results[index] = (url, rel_path, warning)
+    elif len(pending) > 1 and not use_isolated_sessions:
+        for index, url in pending:
+            _, _, rel_path, warning = _download_single_asset(
+                session,
+                index,
+                url,
+                assets_dir,
+                isolated_session=False,
+            )
+            results[index] = (url, rel_path, warning)
     elif len(pending) > 1:
         workers = min(ASSET_DOWNLOAD_WORKERS, len(pending))
         with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -1827,7 +1890,7 @@ def download_assets(
                     index,
                     url,
                     assets_dir,
-                    isolated_session=use_isolated_sessions,
+                    isolated_session=True,
                 )
                 for index, url in pending
             ]
