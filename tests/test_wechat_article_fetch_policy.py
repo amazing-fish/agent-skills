@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -147,6 +148,7 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
             profile = Path(temporary)
             local_app_data = profile / "AppData" / "Local"
             with (
+                mock.patch.object(module.sys, "platform", "win32"),
                 mock.patch.dict(
                     module.os.environ,
                     {"LOCALAPPDATA": str(local_app_data)},
@@ -1565,6 +1567,852 @@ class WechatArticleFetchPolicyTests(unittest.TestCase):
                     module.run(args)
             self.assertEqual("EMPTY_CONTENT", raised.exception.code)
             self.assertEqual([True], closed)
+
+    def test_table_code_block_single_row_two_column_restores_fenced_code(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return [c for c in self._children if c.tag == "tr"]
+                return []
+
+        table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node(
+                            "td",
+                            children=[
+                                Node("p", text="1"),
+                                Node("p", text="2"),
+                                Node("p", text="3"),
+                            ],
+                        ),
+                        Node(
+                            "td",
+                            attrs={
+                                "style": "font-family: Consolas, monospace; white-space: nowrap;",
+                                "data-lang": "python",
+                            },
+                            children=[
+                                Node("p", text="def\xa0process_single_day(self,\xa0idx):"),
+                                Node("p", text="\xa0\xa0\xa0\xa0item = self.files[idx]"),
+                                Node("p", text="\xa0\xa0\xa0\xa0return item"),
+                            ],
+                        ),
+                    ],
+                )
+            ],
+        )
+        rendered = module.MarkdownConverter({}).convert(Node("div", children=[table]))
+        self.assertEqual(
+            "```python\n"
+            "def process_single_day(self, idx):\n"
+            "    item = self.files[idx]\n"
+            "    return item\n"
+            "```",
+            rendered,
+        )
+        self.assertNotIn(r"\_", rendered)
+        self.assertNotIn(r"\[", rendered)
+        self.assertNotIn("<br>", rendered)
+
+    def test_table_code_block_multi_row_two_column_restores_fenced_code(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return [c for c in self._children if c.tag == "tr"]
+                return []
+
+        rows = [
+            Node(
+                "tr",
+                children=[
+                    Node("td", text="1"),
+                    Node(
+                        "td",
+                        text="\n  ",
+                        attrs={"style": "font-family: Menlo, monospace;"},
+                        children=[
+                            Node(
+                                "span",
+                                text="def\xa0process_single_day(self,\xa0idx):",
+                                tail="\n",
+                            )
+                        ],
+                    ),
+                ],
+            ),
+            Node(
+                "tr",
+                children=[
+                    Node("td", text="2"),
+                    Node(
+                        "td",
+                        text="\n  ",
+                        attrs={"style": "font-family: Menlo, monospace;"},
+                        children=[
+                            Node(
+                                "span",
+                                text="\xa0\xa0\xa0\xa0return\xa0self.files[idx]",
+                                tail="\n",
+                            )
+                        ],
+                    ),
+                ],
+            ),
+            Node(
+                "tr",
+                children=[
+                    Node("td", text="3"),
+                    Node("td", text="\xa0"),
+                ],
+            ),
+            Node(
+                "tr",
+                children=[
+                    Node("td", text="4"),
+                    Node(
+                        "td",
+                        attrs={"style": "font-family: Menlo, monospace;"},
+                        children=[
+                            Node("span", text="print(process_single_day(loader,\xa00))")
+                        ],
+                    ),
+                ],
+            ),
+        ]
+        table = Node("table", children=rows)
+        rendered = module.MarkdownConverter({}).convert(Node("div", children=[table]))
+        self.assertEqual(
+            "```\n"
+            "def process_single_day(self, idx):\n"
+            "    return self.files[idx]\n"
+            "\n"
+            "print(process_single_day(loader, 0))\n"
+            "```",
+            rendered,
+        )
+
+    def test_table_code_block_single_cell_pre_and_nowrap_restores_fenced_code(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return [c for c in self._children if c.tag == "tr"]
+                return []
+
+        pre_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node(
+                            "td",
+                            children=[
+                                Node(
+                                    "pre",
+                                    attrs={"class": "language-bash"},
+                                    text="\n  echo\xa0hello\n      world\n",
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+        nowrap_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node(
+                            "td",
+                            attrs={
+                                "style": "white-space: nowrap; font-family: Consolas, monospace;"
+                            },
+                            text="def\xa0f():",
+                            children=[
+                                Node("br", tail="\xa0\xa0\xa0\xa0return\xa0self.files[0]")
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+        attr_nowrap_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node(
+                            "td",
+                            attrs={
+                                "nowrap": "nowrap",
+                                "style": "font-family: monospace;",
+                            },
+                            text="x_1 = arr[0]",
+                        )
+                    ],
+                )
+            ],
+        )
+
+        converter = module.MarkdownConverter({})
+        self.assertEqual(
+            "```bash\necho hello\n    world\n```",
+            converter.convert(Node("div", children=[pre_table])),
+        )
+        self.assertEqual(
+            "```\ndef f():\n    return self.files[0]\n```",
+            converter.convert(Node("div", children=[nowrap_table])),
+        )
+        self.assertEqual(
+            "```\nx_1 = arr[0]\n```",
+            converter.convert(Node("div", children=[attr_nowrap_table])),
+        )
+
+    def test_real_data_tables_are_not_misclassified_as_code_blocks(self):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=(), attrs=None):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+                self._attrs = attrs or {}
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return self._attrs.get(key, default)
+
+            def xpath(self, query):
+                if query == ".//tr":
+                    return [c for c in self._children if c.tag == "tr"]
+                return []
+
+            def itertext(self):
+                if self.text:
+                    yield self.text
+                for child in self._children:
+                    yield from child.itertext()
+                    if child.tail:
+                        yield child.tail
+
+        converter = module.MarkdownConverter({})
+
+        th_table = Node(
+            "table",
+            attrs={"style": "font-family: Consolas, monospace;"},
+            children=[
+                Node("tr", children=[Node("th", text="Line"), Node("th", text="Expr")]),
+                Node("tr", children=[Node("td", text="1"), Node("td", text="x = 1")]),
+            ],
+        )
+        numbered_td_table = Node(
+            "table",
+            children=[
+                Node("tr", children=[Node("td", text="1"), Node("td", text="Alice")]),
+                Node("tr", children=[Node("td", text="2"), Node("td", text="Bob")]),
+            ],
+        )
+        prose_inline_code_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", text="1"),
+                        Node(
+                            "td",
+                            text="Run ",
+                            children=[Node("code", text="pip install", tail=" first")],
+                        ),
+                    ],
+                ),
+                Node("tr", children=[Node("td", text="2"), Node("td", text="Verify output")]),
+            ],
+        )
+        single_cell_notice = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[Node("td", attrs={"nowrap": "nowrap"}, text="Notice box")],
+                )
+            ],
+        )
+        isolated_inline_code_status_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", text="1"),
+                        Node("td", children=[Node("code", text="E42")]),
+                    ],
+                ),
+                Node(
+                    "tr",
+                    children=[Node("td", text="2"), Node("td", text="Resolved")],
+                ),
+            ],
+        )
+        huge_digits = "9" * 4301
+        huge_digit_table = Node(
+            "table",
+            children=[
+                Node(
+                    "tr",
+                    children=[
+                        Node("td", text=huge_digits),
+                        Node("td", text="value"),
+                    ],
+                )
+            ],
+        )
+
+        self.assertEqual(
+            "| Line | Expr |\n| --- | --- |\n| 1 | x = 1 |",
+            converter.convert(Node("div", children=[th_table])),
+        )
+        self.assertEqual(
+            "|  |  |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |",
+            converter.convert(Node("div", children=[numbered_td_table])),
+        )
+        self.assertEqual(
+            "|  |  |\n| --- | --- |\n| 1 | Run `pip install` first |\n| 2 | Verify output |",
+            converter.convert(Node("div", children=[prose_inline_code_table])),
+        )
+        self.assertEqual(
+            "|  |\n| --- |\n| Notice box |",
+            converter.convert(Node("div", children=[single_cell_notice])),
+        )
+        self.assertEqual(
+            "|  |  |\n| --- | --- |\n| 1 | `E42` |\n| 2 | Resolved |",
+            converter.convert(Node("div", children=[isolated_inline_code_status_table])),
+        )
+        self.assertEqual(
+            f"|  |  |\n| --- | --- |\n| {huge_digits} | value |",
+            converter.convert(Node("div", children=[huge_digit_table])),
+        )
+
+    def test_inline_spans_in_headings_and_paragraphs_do_not_trigger_spurious_list_escapes(
+        self,
+    ):
+        module = _load_fetch_module()
+
+        class Node:
+            def __init__(self, tag, text="", tail="", children=()):
+                self.tag = tag
+                self.text = text
+                self.tail = tail
+                self._children = list(children)
+
+            def __iter__(self):
+                return iter(self._children)
+
+            def get(self, key, default=None):
+                return default
+
+        converter = module.MarkdownConverter({})
+        root = Node(
+            "div",
+            children=[
+                Node(
+                    "h3",
+                    children=[Node("span", text="▍"), Node("span", text="1. 核心架构")],
+                ),
+                Node("h3", children=[Node("span", text="1. 直接编号标题")]),
+                Node(
+                    "p",
+                    children=[Node("span", text="▍"), Node("span", text="1. 行中编号")],
+                ),
+                Node(
+                    "p",
+                    text="Prefix ",
+                    children=[Node("span", text="- "), Node("span", text="not a list")],
+                ),
+                Node(
+                    "p",
+                    children=[
+                        Node("span", text="1. "),
+                        Node("span", text="line start escaped"),
+                    ],
+                ),
+                Node(
+                    "p",
+                    children=[
+                        Node("span", text="Hello", children=[Node("br")]),
+                        Node("span", text="1. after br escaped"),
+                    ],
+                ),
+                Node(
+                    "p",
+                    text="Intro",
+                    children=[
+                        Node("br"),
+                        Node("span", text="="),
+                        Node("span", text="="),
+                    ],
+                ),
+                Node(
+                    "p",
+                    text="Intro2",
+                    children=[
+                        Node("br"),
+                        Node("span", text="-"),
+                        Node("span", text="-"),
+                    ],
+                ),
+                Node(
+                    "ul",
+                    children=[
+                        Node(
+                            "li",
+                            children=[
+                                Node("span", text="▍"),
+                                Node("span", text="1. list item"),
+                            ],
+                        )
+                    ],
+                ),
+            ],
+        )
+
+        rendered = converter.convert(root)
+        self.assertEqual(
+            "### ▍1. 核心架构\n\n"
+            "### 1. 直接编号标题\n\n"
+            "▍1. 行中编号\n\n"
+            "Prefix - not a list\n\n"
+            "1\\. line start escaped\n\n"
+            "Hello  \n"
+            "1\\. after br escaped\n\n"
+            "Intro  \n"
+            "\\=\\=\n\n"
+            "Intro2  \n"
+            "\\-\\-\n\n"
+            "- ▍1. list item",
+            rendered,
+        )
+
+    def test_default_cache_dir_adapts_by_platform_and_supports_override(self):
+        module = _load_fetch_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "home"
+            custom = root / "custom-cache"
+            xdg = root / "xdg-cache"
+            local_app_data = root / "win-local"
+
+            with mock.patch.object(module.Path, "home", return_value=home):
+                with (
+                    mock.patch.object(module.sys, "platform", "linux"),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {
+                            "MP_ARTICLE_CACHE_DIR": str(custom),
+                            "LOCALAPPDATA": str(local_app_data),
+                            "XDG_CACHE_HOME": str(xdg),
+                        },
+                        clear=True,
+                    ),
+                ):
+                    self.assertEqual(
+                        (custom / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "win32"),
+                    mock.patch.dict(module.os.environ, {}, clear=True),
+                ):
+                    self.assertEqual(
+                        (home / "AppData" / "Local" / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "darwin"),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {"LOCALAPPDATA": str(local_app_data)},
+                        clear=True,
+                    ),
+                ):
+                    self.assertEqual(
+                        (home / "Library" / "Caches" / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "linux"),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {
+                            "LOCALAPPDATA": str(local_app_data),
+                            "XDG_CACHE_HOME": str(xdg),
+                        },
+                        clear=True,
+                    ),
+                ):
+                    self.assertEqual(
+                        (xdg / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "linux"),
+                    mock.patch.dict(
+                        module.os.environ,
+                        {"XDG_CACHE_HOME": "~/relative-xdg"},
+                        clear=True,
+                    ),
+                ):
+                    self.assertEqual(
+                        (home / ".cache" / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+                with (
+                    mock.patch.object(module.sys, "platform", "linux"),
+                    mock.patch.dict(module.os.environ, {}, clear=True),
+                ):
+                    self.assertEqual(
+                        (home / ".cache" / "mp-article-cache" / "sn1").resolve(),
+                        module.choose_output_dir("sn1", None),
+                    )
+
+    def test_download_assets_concurrent_bounded_deterministic_and_isolated_sessions(
+        self,
+    ):
+        module = _load_fetch_module()
+        urls = [
+            "https://mmbiz.qpic.cn/img1.png",
+            "https://mmbiz.qpic.cn/img2.png",
+            "https://mmbiz.qpic.cn/img3.jpg",
+            "https://mmbiz.qpic.cn/img1.png",  # duplicate
+            "https://mmbiz.qpic.cn/img4.webp",
+            "https://mmbiz.qpic.cn/img5.png",
+            "https://mmbiz.qpic.cn/img6.png",
+        ]
+
+        lock = threading.Lock()
+        active = 0
+        peak_active = 0
+        created_sessions = []
+        overlap_observed = threading.Event()
+        img5_completed = threading.Event()
+        sync_failures = []
+
+        class FakeResponse:
+            def __init__(self, url, status_code, content_type, body):
+                self.url = url
+                self.status_code = status_code
+                self.headers = {"Content-Type": content_type}
+                self._body = body
+                self.closed = False
+
+            def iter_content(self, *, chunk_size):
+                yield self._body
+
+            def close(self):
+                self.closed = True
+
+        class IsolatedSession:
+            def __init__(self):
+                self.closed = False
+                self.responses = []
+
+            def get(self, url, **kwargs):
+                nonlocal active, peak_active
+                with lock:
+                    active += 1
+                    peak_active = max(peak_active, active)
+                    if active >= 2:
+                        overlap_observed.set()
+                try:
+                    if url.endswith("img1.png") or url.endswith("img3.jpg"):
+                        if not overlap_observed.wait(timeout=5.0):
+                            sync_failures.append(f"overlap timeout on {url}")
+                    if url.endswith("img2.png"):
+                        if not img5_completed.wait(timeout=5.0):
+                            sync_failures.append("img5 completion timeout on img2")
+                        resp = FakeResponse(url, 404, "text/plain", b"")
+                    elif url.endswith("img5.png"):
+                        resp = FakeResponse(url, 403, "text/plain", b"")
+                    else:
+                        ctype = (
+                            "image/jpeg"
+                            if url.endswith(".jpg")
+                            else "image/webp"
+                            if url.endswith(".webp")
+                            else "image/png"
+                        )
+                        resp = FakeResponse(url, 200, ctype, url.encode("utf-8"))
+                    self.responses.append(resp)
+                    return resp
+                finally:
+                    if url.endswith("img5.png"):
+                        img5_completed.set()
+                    with lock:
+                        active -= 1
+
+            def close(self):
+                self.closed = True
+
+        def fake_make_session():
+            sess = IsolatedSession()
+            with lock:
+                created_sessions.append(sess)
+            return sess
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            mock.patch.object(module, "make_session", side_effect=fake_make_session),
+        ):
+            assets_dir = Path(temporary) / "assets"
+            asset_map, warnings = module.download_assets(
+                module.requests.Session(),
+                urls,
+                assets_dir,
+                reuse_existing=False,
+            )
+
+            self.assertEqual([], sync_failures)
+            self.assertEqual(
+                {
+                    "https://mmbiz.qpic.cn/img1.png": "assets/001.png",
+                    "https://mmbiz.qpic.cn/img3.jpg": "assets/003.jpg",
+                    "https://mmbiz.qpic.cn/img4.webp": "assets/004.webp",
+                    "https://mmbiz.qpic.cn/img6.png": "assets/006.png",
+                },
+                asset_map,
+            )
+            self.assertEqual(2, len(warnings))
+            self.assertIn("img2.png", warnings[0])
+            self.assertIn("img5.png", warnings[1])
+            self.assertGreaterEqual(peak_active, 2)
+            self.assertLessEqual(peak_active, module.ASSET_DOWNLOAD_WORKERS)
+            self.assertEqual(6, len(created_sessions))
+            self.assertEqual(6, len({id(sess) for sess in created_sessions}))
+            self.assertTrue(all(sess.closed for sess in created_sessions))
+            self.assertTrue(
+                all(resp.closed for sess in created_sessions for resp in sess.responses)
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/img1.png",
+                (assets_dir / "001.png").read_bytes(),
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/img6.png",
+                (assets_dir / "006.png").read_bytes(),
+            )
+
+    def test_download_assets_multi_url_keeps_mock_session_compatibility(self):
+        module = _load_fetch_module()
+
+        class StatefulResponse:
+            def __init__(self, session, url, ctype):
+                self._session = session
+                self.url = url
+                self.status_code = 200
+                self.headers = {"Content-Type": ctype}
+                self.closed = False
+
+            def iter_content(self, *, chunk_size):
+                # Reads mutable state on the shared session to ensure sequential execution.
+                yield self._session.active_payload
+
+            def close(self):
+                self.closed = True
+
+        class StatefulCustomMockSession:
+            def __init__(self):
+                self.calls = []
+                self.active_payload = b""
+
+            def get(self, url, **kwargs):
+                self.calls.append(url)
+                self.active_payload = url.encode("utf-8")
+                ctype = "image/png" if url.endswith(".png") else "image/jpeg"
+                return StatefulResponse(self, url, ctype)
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            mock.patch.object(
+                module,
+                "make_session",
+                side_effect=AssertionError("mock session must be reused"),
+            ),
+        ):
+            assets_dir = Path(temporary) / "assets"
+            session = StatefulCustomMockSession()
+            asset_map, warnings = module.download_assets(
+                session,
+                [
+                    "https://mmbiz.qpic.cn/a.jpg",
+                    "https://mmbiz.qpic.cn/b.png",
+                    "https://mmbiz.qpic.cn/c.jpg",
+                ],
+                assets_dir,
+                reuse_existing=False,
+            )
+
+            self.assertEqual(
+                {
+                    "https://mmbiz.qpic.cn/a.jpg": "assets/001.jpg",
+                    "https://mmbiz.qpic.cn/b.png": "assets/002.png",
+                    "https://mmbiz.qpic.cn/c.jpg": "assets/003.jpg",
+                },
+                asset_map,
+            )
+            self.assertEqual([], warnings)
+            self.assertEqual(3, len(session.calls))
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/a.jpg",
+                (assets_dir / "001.jpg").read_bytes(),
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/b.png",
+                (assets_dir / "002.png").read_bytes(),
+            )
+            self.assertEqual(
+                b"https://mmbiz.qpic.cn/c.jpg",
+                (assets_dir / "003.jpg").read_bytes(),
+            )
+
+    def test_missing_runtime_dependencies_emit_parse_failed_json(self):
+        module = _load_fetch_module()
+        cases = (
+            (None, None, "python -m pip install requests lxml", ("requests", "lxml")),
+            (None, module.lxml_html, "python -m pip install requests", ("requests",)),
+            (module.requests, None, "python -m pip install lxml", ("lxml",)),
+        )
+        for req_val, lxml_val, expected_cmd, expected_names in cases:
+            with self.subTest(expected_cmd=expected_cmd):
+                buffer = io.BytesIO()
+                fake_stdout = types.SimpleNamespace(buffer=buffer)
+                with (
+                    mock.patch.object(module, "requests", req_val),
+                    mock.patch.object(module, "lxml_html", lxml_val),
+                    mock.patch.dict(module._DEPENDENCY_IMPORT_ERRORS, {}, clear=True),
+                    mock.patch.object(module.sys, "stdout", fake_stdout),
+                ):
+                    exit_code = module.main(["https://mp.weixin.qq.com/s/dep_check"])
+                self.assertEqual(1, exit_code)
+                payload = json.loads(buffer.getvalue().decode("utf-8"))
+                self.assertFalse(payload["ok"])
+                self.assertEqual("PARSE_FAILED", payload["error_code"])
+                self.assertEqual("https://mp.weixin.qq.com/s/dep_check", payload["url"])
+                self.assertIn(expected_cmd, payload["message"])
+                for pkg in expected_names:
+                    self.assertIn(pkg, payload["message"])
+
+        # Broken dependency load error (e.g. missing DLL or transitive dep) preserves diagnostic
+        # without falsely instructing `pip install lxml`.
+        buffer = io.BytesIO()
+        fake_stdout = types.SimpleNamespace(buffer=buffer)
+        with (
+            mock.patch.object(module, "lxml_html", None),
+            mock.patch.dict(
+                module._DEPENDENCY_IMPORT_ERRORS,
+                {"lxml": (False, "DLL load failed while importing etree")},
+                clear=True,
+            ),
+            mock.patch.object(module.sys, "stdout", fake_stdout),
+        ):
+            exit_code = module.main(["https://mp.weixin.qq.com/s/broken_dll"])
+        self.assertEqual(1, exit_code)
+        payload = json.loads(buffer.getvalue().decode("utf-8"))
+        self.assertFalse(payload["ok"])
+        self.assertEqual("PARSE_FAILED", payload["error_code"])
+        self.assertIn("DLL load failed while importing etree", payload["message"])
+        self.assertNotIn("pip install lxml", payload["message"])
+
+        # Also verify fresh import with blocked requests/lxml does not raise ModuleNotFoundError.
+        module_name = "_wechat_missing_deps_import_target"
+        script_path = SKILL_ROOT / "scripts" / "fetch_mp_article.py"
+        spec = importlib.util.spec_from_file_location(module_name, script_path)
+        fresh_module = importlib.util.module_from_spec(spec)
+        previous_bytecode_setting = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    module_name: fresh_module,
+                    "requests": None,
+                    "lxml": None,
+                    "lxml.etree": None,
+                    "lxml.html": None,
+                },
+            ):
+                spec.loader.exec_module(fresh_module)
+        finally:
+            sys.dont_write_bytecode = previous_bytecode_setting
+
+        buffer = io.BytesIO()
+        fake_stdout = types.SimpleNamespace(buffer=buffer)
+        with mock.patch.object(fresh_module.sys, "stdout", fake_stdout):
+            exit_code = fresh_module.main(["https://mp.weixin.qq.com/s/clean_env"])
+        self.assertEqual(1, exit_code)
+        payload = json.loads(buffer.getvalue().decode("utf-8"))
+        self.assertFalse(payload["ok"])
+        self.assertEqual("PARSE_FAILED", payload["error_code"])
+        self.assertIn("python -m pip install requests lxml", payload["message"])
 
 
 if __name__ == "__main__":
