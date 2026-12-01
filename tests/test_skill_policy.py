@@ -279,9 +279,11 @@ class SkillPolicyTests(unittest.TestCase):
                 "return the comment or check URL",
             ),
             "Findings or failures": (
+                "bounded incremental review cap permits another round",
                 "fix in scope issues on the same branch",
                 "test, push",
                 "return the new commit URL",
+                "starting a fresh sequence only when a push creates a new HEAD",
             ),
         }
         for label, required_fragments in expected_branch_policies.items():
@@ -393,11 +395,14 @@ class SkillPolicyTests(unittest.TestCase):
 
         for required_policy in (
             "first principles",
-            "Never dismiss security boundaries, data corruption, public-contract violations, or unverified Major/Critical findings.",
+            "Never silently dismiss security boundaries, data corruption, public-contract violations, or unverified Major/Critical findings.",
             "Piggyback only",
             "Dismiss with rationale",
             "explicitly disclose dismissed low-risk items in the `report-for-human` report",
             "at most 2 incremental review/fix rounds",
+            "Hard-blocking residuals",
+            "keep the blocking thread unresolved and the PR marked blocked",
+            "including non-blocking Major, Minor/Nit, architectural, or out-of-scope items",
             "new follow-up Issue",
             "instead of endlessly patching or silently halting",
         ):
