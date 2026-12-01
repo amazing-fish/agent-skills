@@ -9,14 +9,15 @@ Use this skill only as the data-acquisition layer for public WeChat Official Acc
 
 ## Fetch an article
 
-Run the bundled script without a shell wrapper:
+Run the bundled script without a shell wrapper (requires Python 3.12+ with `requests` and `lxml`; use `python3` on POSIX hosts where `python` is unavailable):
 
 ```text
 python <skill-dir>/scripts/fetch_mp_article.py <url> [--assets] [--refresh] [--out <dir>]
 ```
 
+- If a fresh environment reports `PARSE_FAILED` for missing packages, install them with `python -m pip install requests lxml` (or inside a virtualenv / with `--break-system-packages` on PEP 668 managed Linux systems) before retrying once.
 - Omit `--out` to write under the platform cache directory: Windows `%LOCALAPPDATA%\mp-article-cache\<sn>\`, macOS `~/Library/Caches/mp-article-cache/<sn>/`, Linux `${XDG_CACHE_HOME:-~/.cache}/mp-article-cache/<sn>/`, or `<MP_ARTICLE_CACHE_DIR>/<sn>/` when `MP_ARTICLE_CACHE_DIR` is set. Never redirect output into the current repository or another project directory.
-- Add `--assets` only when local image files are needed. Otherwise preserve remote image URLs.
+- Add `--assets` only when local image files are needed (multiple uncached images download concurrently with per-worker keep-alive sessions and deterministic `001.<ext>` naming). Otherwise preserve remote image URLs.
 - Add `--refresh` only when the caller explicitly needs a fresh network copy. Normal calls reuse the cache.
 - Treat stdout as a machine interface: parse its single JSON object. Treat stderr as diagnostic logging.
 - On success, read `markdown_path` only when the downstream task needs article content. Use the other JSON fields for routing or provenance without reopening the Markdown unnecessarily.

@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -151,6 +152,44 @@ GUTTER_CLASS_TOKEN_RE = re.compile(
     r"^(?:gutter|linenos|line-numbers|hljs-ln-numbers|"
     r"code-snippet__line-index|blob-num)$",
     re.IGNORECASE,
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+_MD_ESCAPE_RE = re.compile(r"([`*_\[\]<>#~])")
+_DASH_SPACED_RULE_RE = re.compile(r"\s*(?:-\s*){3,}")
+_DASH_RULE_RE = re.compile(r"\s*-+\s*")
+_EQ_RULE_RE = re.compile(r"\s*=+\s*")
+_LIST_BULLET_RE = re.compile(r"^(\s*)([-+])(?=\s)")
+_LIST_ORDERED_RE = re.compile(r"^(\s*)(\d+)([.)])(?=\s)")
+_BOUNDARY_WS_RE = re.compile(r"(\s*)(.*?)(\s*)", re.DOTALL)
+_HTML_FMT_WS_RE = re.compile(r"[ \t\r\n]+")
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_CODE_LANG_VALUE_RE = re.compile(r"[A-Za-z0-9_+-]+")
+_CODE_LANG_CLASS_RE = re.compile(r"(?:language-|lang-)([A-Za-z0-9_+-]+)")
+_HEADING_BREAK_RE = re.compile(r"(?:\ue000BR\ue001|[\r\n])+")
+_INLINE_CODE_NL_RE = re.compile(r"[\r\n]+")
+_DIGITS_RE = re.compile(r"\d+")
+_TABLE_NEWLINE_RE = re.compile(r"\s*\n\s*")
+_FENCE_LINE_RE = re.compile(
+    r"^(?P<prefix>\s*(?:>\s*)*)(?P<marker>`{3,})(?P<info>[^`]*)$"
+)
+_INDENT_PRESERVE_RE = re.compile(r"^(?: {2,}\S|\s*(?:[-*+] |\d+\. |>|```|\|))")
+_ACCOUNT_VAR_NICKNAME_KEY_RE = re.compile(r"var\s+nickname\s*=\s*htmlDecode\(\s*")
+_ACCOUNT_JSDECODE_KEY_RE = re.compile(r"nick_name\s*:\s*JsDecode\(\s*")
+_ACCOUNT_QUOTED_KEY_PREFIX_RE = re.compile(r"nick_name([\"'])\s*:\s*")
+_JS_STRING_CALL_ARG_RE = re.compile(
+    r"([\"'])((?:\\.|(?!\1)[^\\])*)\1\s*\)",
+    re.DOTALL,
+)
+_JS_STRING_LITERAL_RE = re.compile(
+    r"([\"'])((?:\\.|(?!\1)[^\\])*)\1",
+    re.DOTALL,
+)
+_TIMESTAMP_VAR_CT_RE = re.compile(r"var\s+ct\s*=\s*[\"']?(\d{9,12})[\"']?")
+_TIMESTAMP_JSDECODE_RE = re.compile(
+    r"create_time\s*[:=]\s*JsDecode\(\s*[\"'](\d{9,12})[\"']\s*\)"
+)
+_TIMESTAMP_PLAIN_RE = re.compile(
+    r"create_time[\"']?\s*[:=]\s*[\"']?(\d{9,12})[\"']?"
 )
 
 
@@ -622,18 +661,39 @@ def _decode_js_string(value: str) -> str:
     return "".join(normalized).strip()
 
 
+def _is_word_char(ch: str) -> bool:
+    return ch == "_" or ch == "$" or ch.isalnum()
+
+
+def _has_leading_word_boundary(source: str, start: int) -> bool:
+    return start == 0 or not _is_word_char(source[start - 1])
+
+
 def _extract_account(source: str, document: Any | None = None) -> str:
-    patterns = (
-        r"\bvar\s+nickname\s*=\s*htmlDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
-        r"\bnick_name\s*:\s*JsDecode\(\s*([\"'])((?:\\.|(?!\1).)*)\1\s*\)",
-        r"[\"']nick_name[\"']\s*:\s*([\"'])((?:\\.|(?!\1).)*)\1",
-    )
-    for pattern in patterns:
-        match = re.search(pattern, source, flags=re.DOTALL)
-        if match:
-            decoded = _decode_js_string(match.group(2))
+    for key_pattern in (_ACCOUNT_VAR_NICKNAME_KEY_RE, _ACCOUNT_JSDECODE_KEY_RE):
+        for key_match in key_pattern.finditer(source):
+            if not _has_leading_word_boundary(source, key_match.start()):
+                continue
+            value_match = _JS_STRING_CALL_ARG_RE.match(source, key_match.end())
+            if value_match is None:
+                continue
+            decoded = _decode_js_string(value_match.group(2))
             if decoded:
                 return decoded
+            break
+    for key_match in _ACCOUNT_QUOTED_KEY_PREFIX_RE.finditer(source):
+        start = key_match.start()
+        if start == 0 or source[start - 1] != key_match.group(1):
+            continue
+        if start > 1 and _is_word_char(source[start - 2]):
+            continue
+        value_match = _JS_STRING_LITERAL_RE.match(source, key_match.end())
+        if value_match is None:
+            continue
+        decoded = _decode_js_string(value_match.group(2))
+        if decoded:
+            return decoded
+        break
     if document is not None and hasattr(document, "xpath"):
         values = document.xpath("//*[@id='js_name']//text()")
         fallback = "".join(str(value) for value in values).strip()
@@ -643,13 +703,18 @@ def _extract_account(source: str, document: Any | None = None) -> str:
 
 
 def _extract_timestamp(source: str) -> int | None:
-    for pattern in (
-        r"\bvar\s+ct\s*=\s*[\"']?(\d{9,12})[\"']?",
-        r"\bcreate_time\s*[:=]\s*JsDecode\(\s*[\"'](\d{9,12})[\"']\s*\)",
-        r"[\"']?create_time[\"']?\s*[:=]\s*[\"']?(\d{9,12})[\"']?",
+    for pattern, check_boundary in (
+        (_TIMESTAMP_VAR_CT_RE, True),
+        (_TIMESTAMP_JSDECODE_RE, True),
+        (_TIMESTAMP_PLAIN_RE, False),
     ):
-        match = re.search(pattern, source)
-        if match:
+        for match in pattern.finditer(source):
+            start = match.start()
+            if check_boundary:
+                if not _has_leading_word_boundary(source, start):
+                    continue
+            elif start > 0 and source[start - 1] not in "\"'" and _is_word_char(source[start - 1]):
+                continue
             try:
                 return int(match.group(1))
             except ValueError:
@@ -658,7 +723,7 @@ def _extract_timestamp(source: str) -> int | None:
 
 
 def _is_unsafe_url(value: str) -> bool:
-    compact = re.sub(r"\s+", "", value).lower()
+    compact = _WHITESPACE_RE.sub("", value).lower()
     return compact.startswith(UNSAFE_URL_SCHEMES)
 
 
@@ -709,16 +774,32 @@ def _is_skipped_node(node: Any, tag: str) -> bool:
     return tag == "ul" and _has_class(node, "code-snippet__line-index")
 
 
-def _renderable_text_content(node: Any) -> str:
+def _renderable_text_content(
+    node: Any,
+    skipped_nodes: set[Any] | None = None,
+) -> str:
     pieces = [str(node.text or "")]
     for child in node:
         tag = _tag_name(child)
-        if _is_skipped_node(child, tag):
+        if _is_skipped_node(child, tag) or (
+            skipped_nodes is not None and child in skipped_nodes
+        ):
             pass
         elif tag in {"pre", "code"}:
             pieces.append("".join(str(value) for value in child.itertext()))
+        elif tag == "table":
+            gutter_nodes = _code_table_gutter_nodes(child)
+            if gutter_nodes:
+                child_skipped = (
+                    gutter_nodes
+                    if skipped_nodes is None
+                    else skipped_nodes | gutter_nodes
+                )
+                pieces.append(_renderable_text_content(child, child_skipped))
+            else:
+                pieces.append(_renderable_text_content(child, skipped_nodes))
         else:
-            pieces.append(_renderable_text_content(child))
+            pieces.append(_renderable_text_content(child, skipped_nodes))
         pieces.append(str(child.tail or ""))
     return "".join(pieces)
 
@@ -757,7 +838,7 @@ def parse_article(raw_html: bytes, article_url: str) -> Article:
         raise FetchError("EMPTY_CONTENT", "No div#js_content article body was found.")
     content = contents[0]
     visible_text = _renderable_text_content(content)
-    char_count = len(re.sub(r"\s+", "", visible_text))
+    char_count = len(_WHITESPACE_RE.sub("", visible_text))
     image_urls = _renderable_image_urls(content, article_url)
     if char_count == 0 and not image_urls:
         detect_page_error(raw_html)
@@ -820,15 +901,12 @@ def _escape_plain_line_markers(value: str) -> str:
         for line in part.splitlines(keepends=True) or [part]:
             body = line.rstrip("\r\n")
             ending = line[len(body) :]
-            if re.fullmatch(r"\s*(?:-\s*){3,}", body) or re.fullmatch(
-                r"\s*-+\s*",
-                body,
-            ):
+            if _DASH_SPACED_RULE_RE.fullmatch(body) or _DASH_RULE_RE.fullmatch(body):
                 body = body.replace("-", r"\-")
-            elif re.fullmatch(r"\s*=+\s*", body):
+            elif _EQ_RULE_RE.fullmatch(body):
                 body = body.replace("=", r"\=")
-            body = re.sub(r"^(\s*)([-+])(?=\s)", r"\1\\\2", body)
-            body = re.sub(r"^(\s*)(\d+)([.)])(?=\s)", r"\1\2\\\3", body)
+            body = _LIST_BULLET_RE.sub(r"\1\\\2", body)
+            body = _LIST_ORDERED_RE.sub(r"\1\2\\\3", body)
             lines.append(body + ending)
         escaped_parts.append("".join(lines))
     return "\ue000BR\ue001".join(escaped_parts)
@@ -841,9 +919,9 @@ def _plain_text(
 ) -> str:
     if not value:
         return ""
-    normalized = re.sub(r"\s+", " ", value.replace("\xa0", " "))
+    normalized = _WHITESPACE_RE.sub(" ", value.replace("\xa0", " "))
     escaped = normalized.replace("\\", "\\\\")
-    escaped = re.sub(r"([`*_\[\]<>#~])", r"\\\1", escaped)
+    escaped = _MD_ESCAPE_RE.sub(r"\\\1", escaped)
     if escape_line_markers:
         return _escape_plain_line_markers(escaped)
     return escaped
@@ -864,7 +942,7 @@ def _integer_attribute(node: Any, name: str, default: int) -> int:
 
 
 def _split_boundary_whitespace(value: str) -> tuple[str, str, str]:
-    match = re.fullmatch(r"(\s*)(.*?)(\s*)", value, flags=re.DOTALL)
+    match = _BOUNDARY_WS_RE.fullmatch(value)
     if not match:
         return "", value, ""
     return match.group(1), match.group(2), match.group(3)
@@ -899,6 +977,29 @@ def _walk_elements(node: Any):
         yield from _walk_elements(child)
 
 
+def _walk_unique_elements(roots: tuple[Any, ...]):
+    seen: set[Any] = set()
+
+    def _visit(node: Any):
+        if node in seen:
+            return
+        seen.add(node)
+        yield node
+        if not hasattr(node, "__iter__"):
+            return
+        for child in node:
+            if child in seen:
+                continue
+            tag = _tag_name(child)
+            if _is_skipped_node(child, tag):
+                continue
+            yield from _visit(child)
+
+    for root in roots:
+        if root is not None:
+            yield from _visit(root)
+
+
 def _has_monospace_style(node: Any) -> bool:
     return bool(CODE_MONOSPACE_FONT_RE.search(_node_attr(node, "style")))
 
@@ -928,9 +1029,7 @@ def _has_gutter_class(node: Any) -> bool:
 
 
 def _is_html_formatting_ws(text: str) -> bool:
-    return ("\n" in text or "\r" in text) and bool(
-        re.fullmatch(r"[ \t\r\n]+", text)
-    )
+    return ("\n" in text or "\r" in text) and bool(_HTML_FMT_WS_RE.fullmatch(text))
 
 
 def _cell_contains_disqualifying_element(cell: Any) -> bool:
@@ -1004,36 +1103,366 @@ def _normalize_code_block(raw_code: str) -> str:
 
 
 def _format_fenced_code(code: str, language: str = "") -> str:
-    max_run = max((len(run) for run in re.findall(r"`+", code)), default=0)
+    max_run = max((len(run) for run in _BACKTICK_RUN_RE.findall(code)), default=0)
     fence = "`" * max(3, max_run + 1)
     return f"\n\n{fence}{language}\n{code}\n{fence}\n\n"
 
 
 def _detect_code_language(*roots: Any) -> str:
-    elements: list[Any] = []
-    for root in roots:
-        if root is not None:
-            elements.extend(_walk_elements(root))
-    for element in elements:
+    best_priority = 3
+    best_class_lang = ""
+    for element in _walk_unique_elements(roots):
         raw_lang = _node_attr(element, "data-lang").strip()
-        if re.fullmatch(r"[A-Za-z0-9_+-]+", raw_lang):
+        if raw_lang and _CODE_LANG_VALUE_RE.fullmatch(raw_lang):
             return raw_lang
-    prioritized = sorted(
-        elements,
-        key=lambda el: (
-            0
-            if _tag_name(el) == "code"
-            else 1
-            if _tag_name(el) == "pre"
-            else 2
-        ),
-    )
-    for element in prioritized:
-        class_name = _node_attr(element, "class")
-        match = re.search(r"(?:language-|lang-)([A-Za-z0-9_+-]+)", class_name)
-        if match:
-            return match.group(1)
-    return ""
+        if best_priority > 0:
+            class_name = _node_attr(element, "class")
+            if class_name and ("language-" in class_name or "lang-" in class_name):
+                match = _CODE_LANG_CLASS_RE.search(class_name)
+                if match:
+                    tag = _tag_name(element)
+                    priority = 0 if tag == "code" else 1 if tag == "pre" else 2
+                    if priority < best_priority:
+                        best_priority = priority
+                        best_class_lang = match.group(1)
+    return best_class_lang
+
+
+def _extract_code_fragment(
+    node: Any,
+    *,
+    preserve_ws: bool = False,
+) -> str:
+    if not hasattr(node, "__iter__"):
+        return "".join(str(value) for value in node.itertext()).replace(
+            "\xa0",
+            " ",
+        )
+    tag = _tag_name(node)
+    node_preserve_ws = preserve_ws or tag == "pre" or _has_pre_ws(node)
+    if tag == "pre":
+        direct_code_children = [
+            child for child in node if _tag_name(child) == "code"
+        ]
+        if (
+            len(direct_code_children) > 1
+            and not (getattr(node, "text", None) or "").strip()
+        ):
+            return "\n".join(
+                _extract_code_fragment(
+                    child,
+                    preserve_ws=True,
+                ).rstrip("\r\n")
+                for child in direct_code_children
+            )
+
+    children = list(node)
+    pieces: list[str] = []
+    raw_text = str(getattr(node, "text", None) or "")
+    if raw_text:
+        if (
+            not node_preserve_ws
+            and children
+            and _is_html_formatting_ws(raw_text)
+        ):
+            pass
+        else:
+            pieces.append(raw_text.replace("\xa0", " "))
+
+    total_children = len(children)
+    for idx, child in enumerate(children):
+        child_tag = _tag_name(child)
+        raw_tail = str(getattr(child, "tail", None) or "")
+        is_last = idx == total_children - 1
+        next_is_block = (
+            not is_last
+            and _tag_name(children[idx + 1]) in CODE_LINE_BLOCK_TAGS
+        )
+
+        if _is_skipped_node(child, child_tag):
+            if raw_tail and not (
+                not node_preserve_ws and _is_html_formatting_ws(raw_tail)
+            ):
+                pieces.append(raw_tail.replace("\xa0", " "))
+            continue
+
+        if child_tag == "br":
+            pieces.append("\n")
+            if raw_tail:
+                if not node_preserve_ws and _is_html_formatting_ws(raw_tail):
+                    pass
+                elif not node_preserve_ws and raw_tail.startswith("\r\n"):
+                    pieces.append(raw_tail[2:].replace("\xa0", " "))
+                elif not node_preserve_ws and raw_tail.startswith("\n"):
+                    pieces.append(raw_tail[1:].replace("\xa0", " "))
+                else:
+                    pieces.append(raw_tail.replace("\xa0", " "))
+            continue
+
+        if child_tag in CODE_LINE_BLOCK_TAGS:
+            child_text = _extract_code_fragment(
+                child,
+                preserve_ws=node_preserve_ws,
+            )
+            if child_tag != "pre" and child_text == "\n":
+                child_text = ""
+            if pieces and not pieces[-1].endswith("\n"):
+                pieces.append("\n")
+            pieces.append(child_text)
+            if not child_text.endswith("\n"):
+                pieces.append("\n")
+            if raw_tail and not (
+                not node_preserve_ws and _is_html_formatting_ws(raw_tail)
+            ):
+                pieces.append(raw_tail.replace("\xa0", " "))
+            continue
+
+        pieces.append(
+            _extract_code_fragment(
+                child,
+                preserve_ws=node_preserve_ws,
+            )
+        )
+        if raw_tail:
+            if not node_preserve_ws and _is_html_formatting_ws(raw_tail):
+                if not is_last and not next_is_block:
+                    pieces.append(" ")
+            else:
+                pieces.append(raw_tail.replace("\xa0", " "))
+
+    return "".join(pieces)
+
+
+def _extract_gutter_numbers(cell: Any) -> list[int] | None:
+    if _cell_contains_disqualifying_element(cell):
+        return None
+    raw = _extract_code_fragment(cell, preserve_ws=False)
+    tokens = [
+        line.strip()
+        for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if line.strip()
+    ]
+    if not tokens:
+        for element in _walk_elements(cell):
+            line_num = _node_attr(element, "data-line-number").strip()
+            if line_num:
+                tokens.append(line_num)
+    if not tokens:
+        return None
+    if any(not _DIGITS_RE.fullmatch(token) for token in tokens):
+        return None
+    try:
+        numbers = [int(token) for token in tokens]
+    except ValueError:
+        return None
+    if numbers[0] < 1:
+        return None
+    expected = list(range(numbers[0], numbers[0] + len(numbers)))
+    if numbers != expected:
+        return None
+    return numbers
+
+
+def _classify_code_table(
+    table: Any,
+    raw_rows: list[tuple[Any, list[Any]]],
+    *,
+    extract_output: bool = True,
+) -> tuple[str, str, set[Any]] | None:
+    table_monospace = _has_monospace_style(table)
+    table_code_class = _has_code_class(table)
+    table_pre_ws = _has_pre_ws(table)
+    table_nowrap_or_pre = _has_nowrap_or_pre_ws(table)
+
+    # Category C: single-cell <pre> or nowrap/pre monospace code block
+    if len(raw_rows) == 1 and len(raw_rows[0][1]) == 1:
+        if not extract_output:
+            return None
+        row_node, cells = raw_rows[0]
+        cell = cells[0]
+        if _cell_contains_disqualifying_element(cell):
+            return None
+        row_monospace = table_monospace or _has_monospace_style(row_node)
+        row_code_class = table_code_class or _has_code_class(row_node)
+        row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
+        row_nowrap_or_pre = table_nowrap_or_pre or _has_nowrap_or_pre_ws(
+            row_node
+        )
+        wrapped_pre = _cell_is_wrapped_in_tag(cell, "pre")
+        has_nowrap_signal = row_nowrap_or_pre or any(
+            _has_nowrap_or_pre_ws(el) for el in _walk_elements(cell)
+        )
+        has_mono_signal = _cell_has_monospace_code_signal(
+            cell,
+            inherited_monospace=row_monospace,
+            inherited_code_class=row_code_class,
+        )
+        if not (wrapped_pre or (has_nowrap_signal and has_mono_signal)):
+            return None
+        raw_code = _extract_code_fragment(cell, preserve_ws=row_pre_ws)
+        code = _normalize_code_block(raw_code)
+        language = _detect_code_language(cell, row_node, table) if code else ""
+        return code, language, set()
+
+    # Category A: single-row two-column line-number gutter + monospace code
+    if len(raw_rows) == 1 and len(raw_rows[0][1]) == 2:
+        row_node, cells = raw_rows[0]
+        left_cell, right_cell = cells
+        gutter_nums = _extract_gutter_numbers(left_cell)
+        if gutter_nums is None or _cell_contains_disqualifying_element(
+            right_cell
+        ):
+            return None
+        row_monospace = table_monospace or _has_monospace_style(row_node)
+        row_code_class = table_code_class or _has_code_class(row_node)
+        row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
+        has_code_signal = (
+            _cell_has_monospace_code_signal(
+                right_cell,
+                inherited_monospace=row_monospace,
+                inherited_code_class=row_code_class,
+                allow_inline_code=len(gutter_nums) >= 2,
+            )
+            or row_pre_ws
+            or any(_has_pre_ws(el) for el in _walk_elements(right_cell))
+            or any(_has_gutter_class(el) for el in _walk_elements(left_cell))
+        )
+        if not has_code_signal:
+            return None
+        gutter_nodes: set[Any] = {left_cell}
+        if not extract_output:
+            return "", "", gutter_nodes
+        raw_code = _extract_code_fragment(right_cell, preserve_ws=row_pre_ws)
+        code = _normalize_code_block(raw_code)
+        language = (
+            _detect_code_language(right_cell, row_node, table) if code else ""
+        )
+        return code, language, gutter_nodes
+
+    # Category B: multi-row two-column per-line number + monospace code
+    if len(raw_rows) >= 2 and all(len(cells) == 2 for _, cells in raw_rows):
+        line_numbers: list[int] = []
+        code_cells: list[tuple[Any, Any, Any]] = []
+        for row_node, cells in raw_rows:
+            left_cell, right_cell = cells
+            gutter_nums = _extract_gutter_numbers(left_cell)
+            if gutter_nums is None or len(gutter_nums) != 1:
+                return None
+            if _cell_contains_disqualifying_element(right_cell):
+                return None
+            line_numbers.append(gutter_nums[0])
+            code_cells.append((row_node, left_cell, right_cell))
+
+        expected = list(
+            range(line_numbers[0], line_numbers[0] + len(line_numbers))
+        )
+        if line_numbers != expected:
+            return None
+
+        has_table_signal = (
+            table_monospace
+            or table_code_class
+            or table_pre_ws
+            or any(
+                _has_gutter_class(el)
+                for _, left_cell, _ in code_cells
+                for el in _walk_elements(left_cell)
+            )
+        )
+        extracted_lines: list[str] = []
+        non_empty_rows = 0
+        explicit_signal_rows = 0
+        for row_node, _, right_cell in code_cells:
+            row_monospace = table_monospace or _has_monospace_style(row_node)
+            row_code_class = table_code_class or _has_code_class(row_node)
+            row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
+            line_text = _extract_code_fragment(
+                right_cell,
+                preserve_ws=row_pre_ws,
+            )
+            if line_text.endswith("\n") and line_text.count("\n") == 1:
+                line_text = line_text[:-1]
+            extracted_lines.append(line_text)
+            if line_text.strip():
+                non_empty_rows += 1
+                if (
+                    has_table_signal
+                    or _cell_has_monospace_code_signal(
+                        right_cell,
+                        inherited_monospace=row_monospace,
+                        inherited_code_class=row_code_class,
+                        allow_inline_code=False,
+                    )
+                    or row_pre_ws
+                    or any(
+                        _has_pre_ws(el) for el in _walk_elements(right_cell)
+                    )
+                ):
+                    explicit_signal_rows += 1
+
+        if not has_table_signal:
+            if non_empty_rows == 0:
+                return None
+            min_explicit_rows = (
+                1
+                if non_empty_rows == 1
+                else max(2, (non_empty_rows * 2 + 2) // 3)
+            )
+            if explicit_signal_rows < min_explicit_rows:
+                return None
+
+        gutter_nodes = {left_cell for _, left_cell, _ in code_cells}
+        if not extract_output:
+            return "", "", gutter_nodes
+        code = _normalize_code_block("\n".join(extracted_lines))
+        language = (
+            _detect_code_language(
+                *(right_cell for _, _, right_cell in code_cells),
+                table,
+            )
+            if code
+            else ""
+        )
+        return code, language, gutter_nodes
+
+    return None
+
+
+def _own_table_rows(table: Any) -> list[Any]:
+    if not hasattr(table, "__iter__"):
+        return list(table.xpath(".//tr")) if hasattr(table, "xpath") else []
+    rows: list[Any] = []
+    for child in table:
+        tag = _tag_name(child)
+        if tag == "tr":
+            rows.append(child)
+        elif tag in {"thead", "tbody", "tfoot"} and hasattr(child, "__iter__"):
+            rows.extend(
+                grandchild
+                for grandchild in child
+                if _tag_name(grandchild) == "tr"
+            )
+    return rows
+
+
+def _code_table_gutter_nodes(table: Any) -> set[Any]:
+    rows = _own_table_rows(table)
+    if not rows:
+        return set()
+    raw_rows: list[tuple[Any, list[Any]]] = []
+    width = 0
+    for row in rows:
+        cells = [cell for cell in row if _tag_name(cell) in {"th", "td"}]
+        if not cells:
+            continue
+        if any(_tag_name(cell) == "th" for cell in cells):
+            return set()
+        width = max(width, len(cells))
+        raw_rows.append((row, cells))
+    if not raw_rows or width != 2 or len(raw_rows) * width > MAX_TABLE_CELLS:
+        return set()
+    classified = _classify_code_table(table, raw_rows, extract_output=False)
+    return classified[2] if classified is not None else set()
 
 
 class MarkdownConverter:
@@ -1104,7 +1533,7 @@ class MarkdownConverter:
             level = int(tag[1])
             heading_parts = [
                 part.strip()
-                for part in re.split(r"(?:\ue000BR\ue001|[\r\n])+", stripped)
+                for part in _HEADING_BREAK_RE.split(stripped)
                 if part.strip()
             ]
             heading_text = " ".join(heading_parts)
@@ -1172,304 +1601,18 @@ class MarkdownConverter:
             pieces.append(str(getattr(child, "tail", None) or ""))
         return "".join(pieces)
 
-    def _extract_code_fragment(
-        self,
-        node: Any,
-        *,
-        preserve_ws: bool = False,
-    ) -> str:
-        if not hasattr(node, "__iter__"):
-            return "".join(str(value) for value in node.itertext()).replace(
-                "\xa0",
-                " ",
-            )
-        tag = _tag_name(node)
-        node_preserve_ws = preserve_ws or tag == "pre" or _has_pre_ws(node)
-        if tag == "pre":
-            direct_code_children = [
-                child for child in node if _tag_name(child) == "code"
-            ]
-            if (
-                len(direct_code_children) > 1
-                and not (getattr(node, "text", None) or "").strip()
-            ):
-                return "\n".join(
-                    self._extract_code_fragment(
-                        child,
-                        preserve_ws=True,
-                    ).rstrip("\r\n")
-                    for child in direct_code_children
-                )
-
-        children = list(node)
-        pieces: list[str] = []
-        raw_text = str(getattr(node, "text", None) or "")
-        if raw_text:
-            if (
-                not node_preserve_ws
-                and children
-                and _is_html_formatting_ws(raw_text)
-            ):
-                pass
-            else:
-                pieces.append(raw_text.replace("\xa0", " "))
-
-        total_children = len(children)
-        for idx, child in enumerate(children):
-            child_tag = _tag_name(child)
-            raw_tail = str(getattr(child, "tail", None) or "")
-            is_last = idx == total_children - 1
-            next_is_block = (
-                not is_last
-                and _tag_name(children[idx + 1]) in CODE_LINE_BLOCK_TAGS
-            )
-
-            if _is_skipped_node(child, child_tag):
-                if raw_tail and not (
-                    not node_preserve_ws and _is_html_formatting_ws(raw_tail)
-                ):
-                    pieces.append(raw_tail.replace("\xa0", " "))
-                continue
-
-            if child_tag == "br":
-                pieces.append("\n")
-                if raw_tail:
-                    if not node_preserve_ws and _is_html_formatting_ws(
-                        raw_tail
-                    ):
-                        pass
-                    elif not node_preserve_ws and raw_tail.startswith("\r\n"):
-                        pieces.append(raw_tail[2:].replace("\xa0", " "))
-                    elif not node_preserve_ws and raw_tail.startswith("\n"):
-                        pieces.append(raw_tail[1:].replace("\xa0", " "))
-                    else:
-                        pieces.append(raw_tail.replace("\xa0", " "))
-                continue
-
-            if child_tag in CODE_LINE_BLOCK_TAGS:
-                child_text = self._extract_code_fragment(
-                    child,
-                    preserve_ws=node_preserve_ws,
-                )
-                if child_tag != "pre" and child_text == "\n":
-                    child_text = ""
-                if pieces and not pieces[-1].endswith("\n"):
-                    pieces.append("\n")
-                pieces.append(child_text)
-                if not child_text.endswith("\n"):
-                    pieces.append("\n")
-                if raw_tail and not (
-                    not node_preserve_ws and _is_html_formatting_ws(raw_tail)
-                ):
-                    pieces.append(raw_tail.replace("\xa0", " "))
-                continue
-
-            pieces.append(
-                self._extract_code_fragment(
-                    child,
-                    preserve_ws=node_preserve_ws,
-                )
-            )
-            if raw_tail:
-                if not node_preserve_ws and _is_html_formatting_ws(raw_tail):
-                    if not is_last and not next_is_block:
-                        pieces.append(" ")
-                else:
-                    pieces.append(raw_tail.replace("\xa0", " "))
-
-        return "".join(pieces)
-
-    def _extract_gutter_numbers(self, cell: Any) -> list[int] | None:
-        if _cell_contains_disqualifying_element(cell):
-            return None
-        raw = self._extract_code_fragment(cell, preserve_ws=False)
-        tokens = [
-            line.strip()
-            for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            if line.strip()
-        ]
-        if not tokens:
-            for element in _walk_elements(cell):
-                line_num = _node_attr(element, "data-line-number").strip()
-                if line_num:
-                    tokens.append(line_num)
-        if not tokens:
-            return None
-        if any(not re.fullmatch(r"\d+", token) for token in tokens):
-            return None
-        try:
-            numbers = [int(token) for token in tokens]
-        except ValueError:
-            return None
-        if numbers[0] < 1:
-            return None
-        expected = list(range(numbers[0], numbers[0] + len(numbers)))
-        if numbers != expected:
-            return None
-        return numbers
-
     def _try_render_code_table(
         self,
         table: Any,
         raw_rows: list[tuple[Any, list[Any]]],
     ) -> str | None:
-        table_monospace = _has_monospace_style(table)
-        table_code_class = _has_code_class(table)
-        table_pre_ws = _has_pre_ws(table)
-        table_nowrap_or_pre = _has_nowrap_or_pre_ws(table)
-
-        # Category C: single-cell <pre> or nowrap/pre monospace code block
-        if len(raw_rows) == 1 and len(raw_rows[0][1]) == 1:
-            row_node, cells = raw_rows[0]
-            cell = cells[0]
-            if _cell_contains_disqualifying_element(cell):
-                return None
-            row_monospace = table_monospace or _has_monospace_style(row_node)
-            row_code_class = table_code_class or _has_code_class(row_node)
-            row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
-            row_nowrap_or_pre = table_nowrap_or_pre or _has_nowrap_or_pre_ws(
-                row_node
-            )
-            wrapped_pre = _cell_is_wrapped_in_tag(cell, "pre")
-            has_nowrap_signal = row_nowrap_or_pre or any(
-                _has_nowrap_or_pre_ws(el) for el in _walk_elements(cell)
-            )
-            has_mono_signal = _cell_has_monospace_code_signal(
-                cell,
-                inherited_monospace=row_monospace,
-                inherited_code_class=row_code_class,
-            )
-            if not (wrapped_pre or (has_nowrap_signal and has_mono_signal)):
-                return None
-            raw_code = self._extract_code_fragment(cell, preserve_ws=row_pre_ws)
-            code = _normalize_code_block(raw_code)
-            if not code:
-                return ""
-            language = _detect_code_language(cell, row_node, table)
-            return _format_fenced_code(code, language)
-
-        # Category A: single-row two-column line-number gutter + monospace code
-        if len(raw_rows) == 1 and len(raw_rows[0][1]) == 2:
-            row_node, cells = raw_rows[0]
-            left_cell, right_cell = cells
-            gutter_nums = self._extract_gutter_numbers(left_cell)
-            if gutter_nums is None or _cell_contains_disqualifying_element(
-                right_cell
-            ):
-                return None
-            row_monospace = table_monospace or _has_monospace_style(row_node)
-            row_code_class = table_code_class or _has_code_class(row_node)
-            row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
-            has_code_signal = (
-                _cell_has_monospace_code_signal(
-                    right_cell,
-                    inherited_monospace=row_monospace,
-                    inherited_code_class=row_code_class,
-                    allow_inline_code=len(gutter_nums) >= 2,
-                )
-                or row_pre_ws
-                or any(_has_pre_ws(el) for el in _walk_elements(right_cell))
-                or any(
-                    _has_gutter_class(el) for el in _walk_elements(left_cell)
-                )
-            )
-            if not has_code_signal:
-                return None
-            raw_code = self._extract_code_fragment(
-                right_cell,
-                preserve_ws=row_pre_ws,
-            )
-            code = _normalize_code_block(raw_code)
-            if not code:
-                return ""
-            language = _detect_code_language(right_cell, row_node, table)
-            return _format_fenced_code(code, language)
-
-        # Category B: multi-row two-column per-line number + monospace code
-        if len(raw_rows) >= 2 and all(len(cells) == 2 for _, cells in raw_rows):
-            line_numbers: list[int] = []
-            code_cells: list[tuple[Any, Any, Any]] = []
-            for row_node, cells in raw_rows:
-                left_cell, right_cell = cells
-                gutter_nums = self._extract_gutter_numbers(left_cell)
-                if gutter_nums is None or len(gutter_nums) != 1:
-                    return None
-                if _cell_contains_disqualifying_element(right_cell):
-                    return None
-                line_numbers.append(gutter_nums[0])
-                code_cells.append((row_node, left_cell, right_cell))
-
-            expected = list(
-                range(line_numbers[0], line_numbers[0] + len(line_numbers))
-            )
-            if line_numbers != expected:
-                return None
-
-            has_table_signal = (
-                table_monospace
-                or table_code_class
-                or table_pre_ws
-                or any(
-                    _has_gutter_class(el)
-                    for _, left_cell, _ in code_cells
-                    for el in _walk_elements(left_cell)
-                )
-            )
-            extracted_lines: list[str] = []
-            non_empty_rows = 0
-            explicit_signal_rows = 0
-            for row_node, _, right_cell in code_cells:
-                row_monospace = table_monospace or _has_monospace_style(
-                    row_node
-                )
-                row_code_class = table_code_class or _has_code_class(row_node)
-                row_pre_ws = table_pre_ws or _has_pre_ws(row_node)
-                line_text = self._extract_code_fragment(
-                    right_cell,
-                    preserve_ws=row_pre_ws,
-                )
-                if line_text.endswith("\n") and line_text.count("\n") == 1:
-                    line_text = line_text[:-1]
-                extracted_lines.append(line_text)
-                if line_text.strip():
-                    non_empty_rows += 1
-                    if (
-                        has_table_signal
-                        or _cell_has_monospace_code_signal(
-                            right_cell,
-                            inherited_monospace=row_monospace,
-                            inherited_code_class=row_code_class,
-                            allow_inline_code=False,
-                        )
-                        or row_pre_ws
-                        or any(
-                            _has_pre_ws(el)
-                            for el in _walk_elements(right_cell)
-                        )
-                    ):
-                        explicit_signal_rows += 1
-
-            if not has_table_signal:
-                if non_empty_rows == 0:
-                    return None
-                min_explicit_rows = (
-                    1
-                    if non_empty_rows == 1
-                    else max(2, (non_empty_rows * 2 + 2) // 3)
-                )
-                if explicit_signal_rows < min_explicit_rows:
-                    return None
-
-            code = _normalize_code_block("\n".join(extracted_lines))
-            if not code:
-                return ""
-            language = _detect_code_language(
-                *(right_cell for _, _, right_cell in code_cells),
-                table,
-            )
-            return _format_fenced_code(code, language)
-
-        return None
+        classified = _classify_code_table(table, raw_rows, extract_output=True)
+        if classified is None:
+            return None
+        code, language, _ = classified
+        if not code:
+            return ""
+        return _format_fenced_code(code, language)
 
     def _render_pre(self, node: Any) -> str:
         direct_code_children = (
@@ -1495,7 +1638,7 @@ class MarkdownConverter:
             if hasattr(node, "get")
             else ""
         )
-        if re.fullmatch(r"[A-Za-z0-9_+-]+", raw_lang):
+        if raw_lang and _CODE_LANG_VALUE_RE.fullmatch(raw_lang):
             language = raw_lang
         if not language:
             candidates = list(node.xpath(".//code[1]")) + [node]
@@ -1505,21 +1648,18 @@ class MarkdownConverter:
                     if hasattr(candidate, "get")
                     else ""
                 )
-                match = re.search(
-                    r"(?:language-|lang-)([A-Za-z0-9_+-]+)",
-                    class_name,
-                )
+                match = _CODE_LANG_CLASS_RE.search(class_name)
                 if match:
                     language = match.group(1)
                     break
         return _format_fenced_code(code, language)
 
     def _render_inline_code(self, node: Any) -> str:
-        content = re.sub(r"[\r\n]+", " ", "".join(node.itertext()))
+        content = _INLINE_CODE_NL_RE.sub(" ", "".join(node.itertext()))
         leading, code, trailing = _split_boundary_whitespace(content)
         if not code:
             return content
-        max_run = max((len(run) for run in re.findall(r"`+", code)), default=0)
+        max_run = max((len(run) for run in _BACKTICK_RUN_RE.findall(code)), default=0)
         fence = "`" * max(1, max_run + 1)
         padding = " " if code.startswith("`") or code.endswith("`") else ""
         return f"{leading}{fence}{padding}{code}{padding}{fence}{trailing}"
@@ -1576,7 +1716,7 @@ class MarkdownConverter:
         raw_rows: list[tuple[Any, list[Any]]] = []
         has_th = False
         width = 0
-        for row in node.xpath(".//tr"):
+        for row in _own_table_rows(node):
             cells = [
                 cell
                 for cell in row
@@ -1608,7 +1748,7 @@ class MarkdownConverter:
             for cell in cells:
                 value = self._render_children(cell)
                 value = self._cleanup(value).strip().replace("|", r"\|")
-                value = re.sub(r"\s*\n\s*", "<br>", value)
+                value = _TABLE_NEWLINE_RE.sub("<br>", value)
                 values.append(value)
             rows.append((values, any(_tag_name(cell) == "th" for cell in cells)))
 
@@ -1633,12 +1773,9 @@ class MarkdownConverter:
         fence_marker = ""
         fence_prefix = ""
         for raw_line in markdown.splitlines():
-            fence_match = re.match(
-                r"^(?P<prefix>\s*(?:>\s*)*)(?P<marker>`{3,})(?P<info>[^`]*)$",
-                raw_line,
-            )
+            fence_match = _FENCE_LINE_RE.match(raw_line)
             if fence_match:
-                prefix = re.sub(r"\s+", "", fence_match.group("prefix"))
+                prefix = _WHITESPACE_RE.sub("", fence_match.group("prefix"))
                 marker = fence_match.group("marker")
                 info = fence_match.group("info")
                 if not in_fence:
@@ -1669,10 +1806,7 @@ class MarkdownConverter:
                     cleaned.append("")
                 blank = True
                 continue
-            if not re.match(
-                r"^(?: {2,}\S|\s*(?:[-*+] |\d+\. |>|```|\|))",
-                line,
-            ):
+            if not _INDENT_PRESERVE_RE.match(line):
                 line = line.strip()
             cleaned.append(line)
             blank = False
@@ -1882,21 +2016,47 @@ def download_assets(
             results[index] = (url, rel_path, warning)
     elif len(pending) > 1:
         workers = min(ASSET_DOWNLOAD_WORKERS, len(pending))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [
-                executor.submit(
-                    _download_single_asset,
-                    session,
-                    index,
-                    url,
-                    assets_dir,
-                    isolated_session=True,
-                )
-                for index, url in pending
-            ]
-            for future in futures:
-                index, url, rel_path, warning = future.result()
-                results[index] = (url, rel_path, warning)
+        thread_local = threading.local()
+        worker_sessions: list[requests.Session] = []
+        sessions_lock = threading.Lock()
+        request_errors = (
+            (requests.RequestException,) if requests is not None else ()
+        )
+
+        def _get_worker_session() -> requests.Session:
+            worker_session = getattr(thread_local, "session", None)
+            if worker_session is None:
+                worker_session = make_session()
+                thread_local.session = worker_session
+                with sessions_lock:
+                    worker_sessions.append(worker_session)
+            return worker_session
+
+        def _worker(index: int, url: str) -> tuple[int, str, str | None, str | None]:
+            try:
+                worker_session = _get_worker_session()
+            except (FetchError, OSError, *request_errors) as exc:
+                return index, url, None, f"Image download failed: {url} ({exc})"
+            return _download_single_asset(
+                worker_session,
+                index,
+                url,
+                assets_dir,
+                isolated_session=False,
+            )
+
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [
+                    executor.submit(_worker, index, url)
+                    for index, url in pending
+                ]
+                for future in futures:
+                    index, url, rel_path, warning = future.result()
+                    results[index] = (url, rel_path, warning)
+        finally:
+            for worker_session in worker_sessions:
+                worker_session.close()
 
     asset_map: dict[str, str] = {}
     warnings: list[str] = []
@@ -1984,21 +2144,22 @@ def build_success(
 
 def _cached_markdown_matches_sn(markdown_path: Path, sn: str) -> bool:
     try:
-        lines = markdown_path.read_text(encoding="utf-8").splitlines()
+        with markdown_path.open("r", encoding="utf-8") as handle:
+            first_line = handle.readline()
+            if first_line.strip() != "---":
+                return False
+            for line in handle:
+                if line.strip() == "---":
+                    return False
+                key, separator, raw_value = line.partition(":")
+                if separator and key.strip() == "sn":
+                    try:
+                        cached_sn = json.loads(raw_value.strip())
+                    except (json.JSONDecodeError, TypeError):
+                        return False
+                    return isinstance(cached_sn, str) and cached_sn == sn
     except (OSError, UnicodeError):
         return False
-    if not lines or lines[0].strip() != "---":
-        return False
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return False
-        key, separator, raw_value = line.partition(":")
-        if separator and key.strip() == "sn":
-            try:
-                cached_sn = json.loads(raw_value.strip())
-            except (json.JSONDecodeError, TypeError):
-                return False
-            return isinstance(cached_sn, str) and cached_sn == sn
     return False
 
 
