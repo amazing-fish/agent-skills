@@ -85,9 +85,17 @@ For each new ready-for-review PR HEAD:
 
 ## Resolve findings
 
-- Fix small in-scope findings at their root and add focused regression coverage.
-- Split risky or scope-changing work; create a follow-up Issue for architectural or out-of-scope findings.
-- Resolve threads only after the fix or rationale is verified. Re-check current comments, checks, conflicts, acceptance criteria, and docs before declaring readiness.
+Evaluate every reviewer finding from **first principles** before editing code—do not blindly patch every Minor/Nit:
+
+1. **First-principles triage (3 checks):** assess (a) real-world impact and likelihood (data loss/corruption, security boundary, public contract breach, concurrency/crash, or measurable performance regression), (b) whether a fix cleans up the root cause or piles on defensive special-case patches/state, and (c) the actual cost of deferring or dismissing it.
+   - **Must fix:** Blocker, Critical, Major, or any verified security, data-integrity, public-contract, concurrency, or test-flakiness defect → fix at its root and add focused regression coverage. Never dismiss security boundaries, data corruption, public-contract violations, or unverified Major/Critical findings.
+   - **Piggyback only:** tiny, zero-complexity-bloat cleanups (e.g., 1–5 lines) → fold in only when a required fix commit is already being pushed; never start a new commit solely for nits.
+   - **Dismiss with rationale:** a small number of low-risk extreme edge cases, spec-purism nits, or subjective style preferences → leave the code untouched, reply on the PR thread with the first-principles rationale (impact, likelihood, and why avoiding patch churn is better), resolve the thread, and explicitly disclose dismissed low-risk items in the `report-for-human` report so the human reviewer retains final discretion.
+2. **Bounded incremental review cap (at most 2 incremental review rounds):** after the initial review, execute **at most 2 incremental review/fix rounds** on the same PR to prevent AI-to-AI patch creep. Once 2 incremental rounds have completed, do not push additional patch commits to the PR:
+   - File a **new follow-up Issue** for any remaining findings instead of endlessly patching or silently halting: link the new Issue in each residual thread and resolve non-blocking threads so the PR proceeds directly to human approval.
+   - If a genuine Blocker, security issue, or breaking regression still remains after 2 incremental rounds, file a dedicated tracking Issue documenting root cause and scope, keep the PR marked blocked, and escalate to human decision rather than looping.
+3. Split risky or scope-changing work; create a follow-up Issue for architectural or out-of-scope findings.
+4. Resolve threads only after the fix, follow-up Issue link, or first-principles rationale is verified. Re-check current comments, checks, conflicts, acceptance criteria, and docs before declaring readiness.
 
 ## Gate merge or staging
 

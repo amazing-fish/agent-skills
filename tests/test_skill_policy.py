@@ -379,6 +379,39 @@ class SkillPolicyTests(unittest.TestCase):
             with self.subTest(required_policy=required_policy):
                 self.assertIn(required_policy, skill)
 
+    def test_workflow_enforces_first_principles_triage_and_bounded_incremental_rounds(
+        self,
+    ):
+        workflow = (
+            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        resolve_section = workflow.split("## Resolve findings", 1)[1].split(
+            "## Gate merge or staging",
+            1,
+        )[0]
+
+        for required_policy in (
+            "first principles",
+            "Never dismiss security boundaries, data corruption, public-contract violations, or unverified Major/Critical findings.",
+            "Piggyback only",
+            "Dismiss with rationale",
+            "explicitly disclose dismissed low-risk items in the `report-for-human` report",
+            "at most 2 incremental review/fix rounds",
+            "new follow-up Issue",
+            "instead of endlessly patching or silently halting",
+        ):
+            with self.subTest(workflow_policy=required_policy):
+                self.assertIn(required_policy, resolve_section)
+
+        for required_readme in (
+            "按第一性原理评估",
+            "最多执行 2 轮增量 Review",
+            "新建独立跟踪 Issue",
+        ):
+            with self.subTest(readme_policy=required_readme):
+                self.assertIn(required_readme, readme)
+
 
 if __name__ == "__main__":
     unittest.main()
