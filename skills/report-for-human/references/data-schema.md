@@ -18,7 +18,7 @@
 - `meta`: `project_name`、`main_head_sha`、`main_head_url`（合法 `http(s)://`）、可选 `main_head_short`、`report_title`、`report_subtitle`、`generated_at`
 - `steps`: 长度必须为 `3`，每项含 `actor`、`status`（`done|active|pending`）、`status_label`、`title`、`description`、`dependency`
 - `kpis`: 长度必须为 `4`，每项含 `label`、`value`、`subtext`，可选 `tone`（`default|accent|success|warning|danger`）、`mono`、`url`
-- `prompt`: `target_machine`、`default_mode`、`preamble`、`modes[]`（`id` 字符串比较）、`modules[]`，以及**可选** `zero_artifact_constraint`。省略或留空时，不显示强制约束红条，也不在生成的 Prompt 中追加回传约束段落；仅当调用方显式提供非空文本时才原样展示并附入 Prompt。
+- `prompt`: `target_machine`、`default_mode`、`preamble`、`modes[]`（`id` 字符串比较）、`modules[]`，以及**可选** `zero_artifact_constraint`。省略或留空时，不显示强制约束红条，也不在生成的 Prompt 中追加回传约束段落；常见用法仅为简单提醒工作机不要发图片/截图，仅当调用方显式提供非空文本时才原样展示并附入 Prompt。
 
 ## 3. 模式专属字段
 
@@ -36,10 +36,10 @@
 - `platform_capabilities[]`：`title`、`status`、`tone`、`current`、`gap`
 - `roadmap[]`：`phase`、`title`、`detail`
 
-## 4. 跨机治理解约与安全红线
+## 4. 跨机治理解约与图片/diff 边界
 
 - **身份与 preflight**：配套 `execute-github-issue-pr-workflow` 时在文案/Prompt 明确 `执行者`（如 `氖基米 (neon)`）、`goal-prompt preflight` 状态与完整 `main HEAD` SHA。
-- **零外传与零内网泄露**：严禁写入截图、原始 UI 树 JSON、设备序列号、明文密码/PIN 或 raw diff hunk；GitHub 变更一律使用 Commit / PR 永久链接。
+- **图片与 diff 边界**：不在 HTML 报告中内嵌图片/截图或复制 raw diff hunk；GitHub 变更一律使用 Commit / PR 永久链接；跨机交接只需简单提醒工作机不要发图片即可，无额外脱敏要求。
 - **确定性命令行**：
   ```bash
   python <skill-root>/scripts/render_report.py --mode <approval|handoff|briefing> --input <data.json> --output <report.html>

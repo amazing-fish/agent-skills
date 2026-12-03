@@ -249,7 +249,8 @@ class ReportV21Tests(unittest.TestCase):
         custom_c = copy.deepcopy(self._example("briefing"))
         custom_c["prompt"]["zero_artifact_constraint"] = "仅汇报关键结论与链接。"
         custom_html = renderer.render_report(custom_c, "briefing")
-        self.assertNotIn(validator.CANONICAL_ZERO_ARTIFACT_CONSTRAINT, custom_html)
+        self.assertFalse(hasattr(validator, "CANONICAL_ZERO_ARTIFACT_CONSTRAINT"))
+        self.assertNotIn("零图片/零文件回传约束", custom_html)
         self.assertIn("附加回传说明：", custom_html)
         self.assertIn("仅汇报关键结论与链接。", custom_html)
         self.assertEqual(validator.validate_html(custom_html, expected_mode="briefing")[0], [])

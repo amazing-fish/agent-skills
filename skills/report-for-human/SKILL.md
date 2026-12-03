@@ -33,13 +33,13 @@ description: >-
 5. **零外部资源 + 降级复制**：纯内联原生 CSS（`prefers-color-scheme: dark` 与 `@media print`），严禁 `http(s)://` 或协议相对 `//` 外部样式/脚本/SVG 资源；复制需兼容 `clipboard.writeText` 与 `textarea` 降级且不虚报成功。
 6. **版本水印**：`<footer>` 必须包含 `report-for-human@v2.1.0`。
 
-## 3. 面向人类决策的通俗汇报风格与脱敏边界
+## 3. 面向人类决策的通俗汇报风格与图片回传边界
 
 - **先结论、讲人话、去技术黑话**：标题、3-Step、KPI、PR 摘要、行为变化与判据正文一律面向决策者写作，直出结论（如 `建议合入`）、使用者可感知的体验变化、收益与代价、设计取舍及核验局限；**避免**在主文案中堆砌内部函数名、正则表达式、哨兵标识、CLI 参数、原始评论编号或测试命令流水账，精确的 Commit / Compare / 审查记录统一收纳为可点击证据链接。
-- **回传约束按需可选**：`prompt.zero_artifact_constraint` 为可选字段；仅在调用方明确需要限制回传格式时填写，未提供时不强制注入默认红条或硬性回传条款。
+- **回传约束按需可选**：`prompt.zero_artifact_constraint` 为可选字段；默认不注入强制红条，仅在需要时简单提醒工作机不要上传/回传图片或截图即可，不强加额外脱敏条款。
 
 - 核验真实 `base_sha` / `head_sha`、状态与证据时间；按 [PR 审查规则](references/pr-review.md) 与 [证据边界](references/evidence.md) 区分真实行为、推断与缺口；复杂分支可用只读独立审查，不提供预期结论。
-- GitHub 报告一律不在 HTML 中复制 raw diff、patch 或 diff hunk；使用真实 GitHub Commit/PR 永久链接；**严禁**写入截图原图、原始 UI 树 JSON、设备序列号、明文账号或密码/PIN。
+- GitHub 报告一律不在 HTML 中复制 raw diff、patch 或 diff hunk，使用真实 GitHub Commit/PR 永久链接；不在报告中内嵌或要求回传图片/截图原图。
 
 ## 4. 确定性渲染与交付前校验
 

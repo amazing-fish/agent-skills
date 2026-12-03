@@ -21,11 +21,6 @@ from urllib.parse import urlsplit
 
 WATERMARK = "report-for-human@v2.1.0"
 
-CANONICAL_ZERO_ARTIFACT_CONSTRAINT = (
-    "零图片/零文件回传约束：严禁回传截图、图片、压缩包或任何本地附件文件，"
-    "仅以结构化纯文本/Markdown 汇报执行结果、关键命令摘要与可验证 GitHub 链接。"
-)
-
 _VOID_ELEMENTS = frozenset({
     "area", "base", "br", "col", "embed", "hr", "img",
     "input", "link", "meta", "source", "track", "wbr",

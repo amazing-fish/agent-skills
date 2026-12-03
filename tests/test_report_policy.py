@@ -66,6 +66,31 @@ class HumanReportPolicyTests(unittest.TestCase):
         self.assertIn('待补截图', evidence)
         self.assertIn('data-schema.md', evidence)
 
+    def test_redaction_boundary_is_simplified_to_image_reminder(self):
+        skill_md = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        schema_md = (SKILL / 'references' / 'data-schema.md').read_text(encoding='utf-8')
+        evidence_md = (SKILL / 'references' / 'evidence.md').read_text(encoding='utf-8')
+
+        for doc_name, content in (
+            ('SKILL.md', skill_md),
+            ('references/data-schema.md', schema_md),
+            ('references/evidence.md', evidence_md),
+        ):
+            for forbidden in (
+                '设备序列号',
+                '原始 UI 树 JSON',
+                '零外传与零内网泄露',
+                '零图片/零文件回传约束',
+            ):
+                self.assertNotIn(forbidden, content, f'{doc_name} should not contain {forbidden}')
+
+        self.assertIn('prompt.zero_artifact_constraint', skill_md)
+        self.assertIn('可选字段', skill_md)
+        self.assertIn('不在报告中内嵌或要求回传图片/截图原图', skill_md)
+        self.assertIn('zero_artifact_constraint', schema_md)
+        self.assertIn('可选', schema_md)
+        self.assertIn('不在 HTML 报告中内嵌图片/截图或复制 raw diff hunk', schema_md)
+
 
 if __name__ == '__main__':
     unittest.main()
