@@ -196,7 +196,7 @@ class ReportV21Tests(unittest.TestCase):
         # horizontal_span = 48 + 7*36 + 6*10 = 360; svg_h >= 406 (> 320)
         self.assertIn('viewBox="0 0 1040 406"', b_html)
 
-        # 4. Deterministic generated_at fallback + literal {{SSR_ARCH_SVG}} preserved + zero_artifact_constraint baseline kept
+        # 4. Deterministic generated_at fallback + literal {{SSR_ARCH_SVG}} preserved + optional zero_artifact_constraint
         det_data = copy.deepcopy(self._example("briefing"))
         det_data["meta"].pop("generated_at", None)
         det_data["prompt"]["preamble"] = "Keep literal {{SSR_ARCH_SVG}} inside prose"
@@ -206,7 +206,7 @@ class ReportV21Tests(unittest.TestCase):
         self.assertEqual(det_html_1, det_html_2)
         self.assertIn("未提供（not supplied）", det_html_1)
         self.assertIn("Keep literal {{SSR_ARCH_SVG}} inside prose", det_html_1)
-        self.assertIn("零图片/零文件回传约束：严禁", det_html_1)
+        self.assertNotIn("零图片/零文件回传约束：严禁", det_html_1)
         self.assertIn("自定义补充：仅汇报 SHA", det_html_1)
         errs, warns = validator.validate_html(det_html_1, expected_mode="briefing")
         self.assertEqual(errs, [])
@@ -224,16 +224,14 @@ class ReportV21Tests(unittest.TestCase):
         box_errs, _ = validator.validate_html(empty_box_html, expected_mode="briefing")
         self.assertTrue(any("维度块为空" in e for e in box_errs), box_errs)
 
-        # Moving zero-artifact text outside element fails
-        example_constraint = renderer.normalize_zero_artifact_constraint(
-            self._example("briefing")["prompt"]["zero_artifact_constraint"]
-        )
-        outside_zero = approval_base.replace(
-            f"<span><strong>硬性回传与脱敏约束（已锁定）：</strong>{renderer.esc(example_constraint)}</span>",
-            f"<span>only text</span></div><div class='decoy'>{renderer.esc(example_constraint)}",
-        )
-        zero_errs, _ = validator.validate_html(outside_zero, expected_mode="briefing")
-        self.assertTrue(any("zero-artifact-constraint" in e for e in zero_errs), zero_errs)
+        # Omitting zero_artifact_constraint renders cleanly without forced constraint text across all 3 modes
+        for mode_name in ("approval", "handoff", "briefing"):
+            no_c = copy.deepcopy(self._example(mode_name))
+            no_c["prompt"].pop("zero_artifact_constraint", None)
+            no_c_html = renderer.render_report(no_c, mode_name)
+            self.assertNotIn("硬性回传约束（已锁定）", no_c_html)
+            self.assertNotIn("零图片/零文件回传约束：严禁", no_c_html)
+            self.assertEqual(validator.validate_html(no_c_html, expected_mode=mode_name)[0], [])
 
         # Scoped check: SVG outside svg-architecture or search input in Tab 3 must fail
         svg_elsewhere = approval_base.replace(
@@ -247,21 +245,14 @@ class ReportV21Tests(unittest.TestCase):
         self.assertTrue(any("SVG 分层架构图" in e for e in errs_svg_scope), errs_svg_scope)
 
         # Round-3 hardening checks:
-        # A. Keyword-tricky override cannot suppress canonical baseline clause
-        tricky = copy.deepcopy(self._example("briefing"))
-        tricky["prompt"]["zero_artifact_constraint"] = "零图片；禁止修改分支。"
-        tricky_html = renderer.render_report(tricky, "briefing")
-        self.assertIn(validator.CANONICAL_ZERO_ARTIFACT_CONSTRAINT, tricky_html)
-        self.assertIn("补充约束：零图片；禁止修改分支。", tricky_html)
-        self.assertEqual(validator.validate_html(tricky_html, expected_mode="briefing")[0], [])
-
-        # Standalone validator must reject marked constraint missing canonical clause
-        stripped_constraint = approval_base.replace(
-            validator.CANONICAL_ZERO_ARTIFACT_CONSTRAINT,
-            "零图片；禁止修改分支。",
-        )
-        errs_canon, _ = validator.validate_html(stripped_constraint, expected_mode="briefing")
-        self.assertTrue(any("zero-artifact-constraint" in e for e in errs_canon), errs_canon)
+        # A. Explicit custom zero_artifact_constraint is preserved verbatim without forcing canonical baseline
+        custom_c = copy.deepcopy(self._example("briefing"))
+        custom_c["prompt"]["zero_artifact_constraint"] = "仅汇报关键结论与链接。"
+        custom_html = renderer.render_report(custom_c, "briefing")
+        self.assertNotIn(validator.CANONICAL_ZERO_ARTIFACT_CONSTRAINT, custom_html)
+        self.assertIn("附加回传说明：", custom_html)
+        self.assertIn("仅汇报关键结论与链接。", custom_html)
+        self.assertEqual(validator.validate_html(custom_html, expected_mode="briefing")[0], [])
 
         # B. Non-finite float rejected in safe_json_for_script / render_report
         nan_data = copy.deepcopy(self._example("briefing"))

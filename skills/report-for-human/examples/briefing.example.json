@@ -101,11 +101,31 @@
       }
     ],
     "horizontals": [
-      { "id": "H1", "name": "CLI / 调度", "detail": "run / suite / act" },
-      { "id": "H2", "name": "判定与归因", "detail": "业务 vs 能力故障" },
-      { "id": "H3", "name": "控制台与录屏回放", "detail": "调度 + video + timeline" },
-      { "id": "H4", "name": "探索与资产生成", "detail": "session -> case -> approve" },
-      { "id": "H5", "name": "自进化（RSI）", "detail": "漂移识别与受审采纳" }
+      {
+        "id": "H1",
+        "name": "CLI / 调度",
+        "detail": "run / suite / act"
+      },
+      {
+        "id": "H2",
+        "name": "判定与归因",
+        "detail": "业务 vs 能力故障"
+      },
+      {
+        "id": "H3",
+        "name": "控制台与录屏回放",
+        "detail": "调度 + video + timeline"
+      },
+      {
+        "id": "H4",
+        "name": "探索与资产生成",
+        "detail": "session -> case -> approve"
+      },
+      {
+        "id": "H5",
+        "name": "自进化（RSI）",
+        "detail": "漂移识别与受审采纳"
+      }
     ]
   },
   "gaps": [
@@ -161,11 +181,26 @@
     }
   ],
   "filter_options": [
-    { "id": "all", "label": "全部" },
-    { "id": "framework_smoke", "label": "框架/基础冒烟" },
-    { "id": "capability_precondition", "label": "纯能力验证" },
-    { "id": "business_vpd_core", "label": "核心业务用例" },
-    { "id": "business_k89_map", "label": "专项地图用例" }
+    {
+      "id": "all",
+      "label": "全部"
+    },
+    {
+      "id": "framework_smoke",
+      "label": "框架/基础冒烟"
+    },
+    {
+      "id": "capability_precondition",
+      "label": "纯能力验证"
+    },
+    {
+      "id": "business_vpd_core",
+      "label": "核心业务用例"
+    },
+    {
+      "id": "business_k89_map",
+      "label": "专项地图用例"
+    }
   ],
   "inventory": [
     {
@@ -255,7 +290,6 @@
     "target_machine": "架构设计与执行协调",
     "default_mode": "p0_cleanup",
     "preamble": "已完成五层架构蓝图、能力与业务边界划分以及控制台/录屏/多端差距评估。",
-    "zero_artifact_constraint": "额外严禁外传原始 UI 树 JSON、设备序列号、明文凭据或内部环境拓扑。",
     "modes": [
       {
         "id": "p0_cleanup",

@@ -638,10 +638,7 @@
           {{SSR_PROMPT_MODULES_HTML}}
         </div>
 
-        <div class="constraint-strip" data-rfh-role="zero-artifact-constraint">
-          <span><strong>硬性回传与脱敏约束（已锁定）：</strong>{{ZERO_ARTIFACT_CONSTRAINT}}</span>
-          <span>实时字符数：<strong id="prompt-char-count">{{INITIAL_PROMPT_CHARS}}</strong> 字符</span>
-        </div>
+        {{SSR_PROMPT_META_STRIP_HTML}}
 
         <pre class="code-preview" id="prompt-preview">{{SSR_PROMPT_INITIAL}}</pre>
       </div>
@@ -900,7 +897,7 @@
         var modes = promptCfg.modes || [];
         var activeMode = modes.find(function (m) { return String(m.id) === String(state.promptMode); }) || modes[0] || { label: '架构评审摘要', instructions: '' };
         var modules = (promptCfg.modules || []).filter(function (m) { return state.selectedModules.has(String(m.id)); });
-        var constraint = promptCfg.zero_artifact_constraint || '零图片/零文件回传约束：严禁外传截图、原始 UI 树 JSON、设备序列号或明文凭据，仅输出纯文本摘要与可核验 SHA/链接。';
+        var constraint = (promptCfg.zero_artifact_constraint || '').trim();
 
         var lines = [];
         lines.push('# 架构与演进执行摘要（' + (promptCfg.target_machine || '研发协同') + '）');
@@ -927,9 +924,11 @@
             lines.push((idx + 1) + '. **' + m.title + '**：' + (m.prompt_text || m.description || ''));
           });
         }
-        lines.push('');
-        lines.push('## 强制约束');
-        lines.push('- ' + constraint);
+        if (constraint) {
+          lines.push('');
+          lines.push('## 附加约束');
+          lines.push('- ' + constraint);
+        }
         return lines.join('\n');
       }
 

@@ -1371,10 +1371,7 @@
           {{SSR_PROMPT_MODULES_HTML}}
         </div>
 
-        <div class="constraint-strip" data-rfh-role="zero-artifact-constraint">
-          <span><strong>硬性回传约束（已锁定）：</strong>{{ZERO_ARTIFACT_CONSTRAINT}}</span>
-          <span>实时字符数：<strong id="prompt-char-count">{{INITIAL_PROMPT_CHARS}}</strong> 字符</span>
-        </div>
+        {{SSR_PROMPT_META_STRIP_HTML}}
 
         <pre class="code-preview" id="prompt-preview">{{SSR_PROMPT_INITIAL}}</pre>
       </div>
@@ -1605,7 +1602,7 @@
         var modes = promptCfg.modes || [];
         var activeMode = modes.find(function (m) { return String(m.id) === String(state.promptMode); }) || modes[0] || { label: '标准执行', instructions: '' };
         var modules = (promptCfg.modules || []).filter(function (m) { return state.selectedModules.has(String(m.id)); });
-        var constraint = promptCfg.zero_artifact_constraint || '零图片/零文件回传约束：严禁回传截图、图片或二进制附件文件，仅以结构化纯文本/Markdown 汇报执行结果、命令输出摘要与 GitHub 链接。';
+        var constraint = (promptCfg.zero_artifact_constraint || '').trim();
 
         var lines = [];
         lines.push('# 下一环启动指令（' + (promptCfg.target_machine || '内网工作机') + '）');
@@ -1633,9 +1630,11 @@
             lines.push((idx + 1) + '. **' + m.title + '**：' + (m.prompt_text || m.description || ''));
           });
         }
-        lines.push('');
-        lines.push('## 强制回传约束');
-        lines.push('- ' + constraint);
+        if (constraint) {
+          lines.push('');
+          lines.push('## 附加回传说明');
+          lines.push('- ' + constraint);
+        }
         return lines.join('\n');
       }
 

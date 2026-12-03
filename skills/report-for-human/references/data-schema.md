@@ -18,7 +18,7 @@
 - `meta`: `project_name`、`main_head_sha`、`main_head_url`（合法 `http(s)://`）、可选 `main_head_short`、`report_title`、`report_subtitle`、`generated_at`
 - `steps`: 长度必须为 `3`，每项含 `actor`、`status`（`done|active|pending`）、`status_label`、`title`、`description`、`dependency`
 - `kpis`: 长度必须为 `4`，每项含 `label`、`value`、`subtext`，可选 `tone`（`default|accent|success|warning|danger`）、`mono`、`url`
-- `prompt`: `target_machine`、`default_mode`、`preamble`、`zero_artifact_constraint`、`modes[]`（`id` 字符串比较）、`modules[]`。其中 `zero_artifact_constraint` 始终作为不可覆盖基线条款（`零图片/零文件回传约束：严禁回传截图、图片、压缩包或任何本地附件文件，仅以结构化纯文本/Markdown 汇报执行结果、关键命令摘要与可验证 GitHub 链接。`）的**补充约束**：无论自定义文本是否包含策略关键词，渲染 HTML 与拷贝 Prompt 均严格保留完整的规范基线条款。
+- `prompt`: `target_machine`、`default_mode`、`preamble`、`modes[]`（`id` 字符串比较）、`modules[]`，以及**可选** `zero_artifact_constraint`。省略或留空时，不显示强制约束红条，也不在生成的 Prompt 中追加回传约束段落；仅当调用方显式提供非空文本时才原样展示并附入 Prompt。
 
 ## 3. 模式专属字段
 
@@ -45,3 +45,5 @@
   python <skill-root>/scripts/render_report.py --mode <approval|handoff|briefing> --input <data.json> --output <report.html>
   python <skill-root>/scripts/validate_report.py <report.html> --mode <approval|handoff|briefing>
   ```
+
+- **通俗决策表达**：所有首屏与正文文案（标题、步骤、KPI、摘要、行为差异、判据）应直接面向人类决策者，避免堆砌内部函数名、正则、CLI 标志或原始评论 ID；技术证据通过固定 Commit/PR 链接按需展开。
