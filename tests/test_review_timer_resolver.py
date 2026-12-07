@@ -482,6 +482,172 @@ class ReviewTimerResolverTests(unittest.TestCase):
         self.assertEqual(target.isoformat(), payload["target_at_utc"])
         self.assertEqual("accept", payload["next_run"]["decision"])
 
+    def test_auto_stage_skips_elapsed_stages_and_stops_when_exhausted(self):
+        self.assertEqual(
+            1,
+            resolver.select_next_stage(
+                now=self.now_utc + timedelta(minutes=2),
+                user_timezone="Asia/Shanghai",
+                cycle_started_at=self.started_at,
+            ),
+        )
+        self.assertEqual(
+            3,
+            resolver.select_next_stage(
+                now=self.now_utc + timedelta(minutes=7),
+                user_timezone="Asia/Shanghai",
+                cycle_started_at=self.started_at,
+            ),
+        )
+        self.assertIsNone(
+            resolver.select_next_stage(
+                now=self.now_utc + timedelta(minutes=15),
+                user_timezone="Asia/Shanghai",
+                cycle_started_at=self.started_at,
+            )
+        )
+
+        completed_stage3 = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--timezone",
+                "Asia/Shanghai",
+                "--auto-stage",
+                "--cycle-start",
+                self.now_utc.isoformat(),
+                "--now",
+                (self.now_utc + timedelta(minutes=7)).isoformat(),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, completed_stage3.returncode, completed_stage3.stderr)
+        payload3 = json.loads(completed_stage3.stdout)
+        self.assertEqual(3, payload3["review_stage"])
+
+        completed_exhausted = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--timezone",
+                "Asia/Shanghai",
+                "--auto-stage",
+                "--cycle-start",
+                self.now_utc.isoformat(),
+                "--now",
+                (self.now_utc + timedelta(minutes=16)).isoformat(),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, completed_exhausted.returncode, completed_exhausted.stderr)
+        exhausted_payload = json.loads(completed_exhausted.stdout)
+        self.assertTrue(exhausted_payload["exhausted"])
+        self.assertEqual("stop_pending", exhausted_payload["recommended_action"])
+
+    def test_cleanup_pending_successor_enforces_single_retry_and_distinct_reasons(self):
+        for reason in ("out_of_tolerance", "unavailable"):
+            with self.subTest(reason=reason):
+                retry_once = resolver.evaluate_cleanup_successor(
+                    reason=reason,
+                    cleanup_succeeded=True,
+                    retry_count=0,
+                )
+                self.assertEqual("retry_create_once", retry_once.action)
+                self.assertTrue(retry_once.retry_allowed)
+                self.assertEqual(1, retry_once.next_retry_count)
+                self.assertIn(reason, retry_once.user_status)
+
+                cap_reached = resolver.evaluate_cleanup_successor(
+                    reason=reason,
+                    cleanup_succeeded=True,
+                    retry_count=1,
+                )
+                self.assertEqual("stop_pending", cap_reached.action)
+                self.assertFalse(cap_reached.retry_allowed)
+                self.assertIn(reason, cap_reached.user_status)
+
+                cleanup_failed = resolver.evaluate_cleanup_successor(
+                    reason=reason,
+                    cleanup_succeeded=False,
+                    retry_count=0,
+                )
+                self.assertEqual("stop_pending", cleanup_failed.action)
+                self.assertFalse(cleanup_failed.retry_allowed)
+                self.assertIn(reason, cleanup_failed.user_status)
+                self.assertIn("cleanup failed", cleanup_failed.user_status)
+
+        cli_cleanup = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--timezone",
+                "Asia/Shanghai",
+                "--now",
+                self.started_at.isoformat(),
+                "--cleanup-result",
+                "ok",
+                "--retry-count",
+                "0",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, cli_cleanup.returncode, cli_cleanup.stderr)
+        cli_payload = json.loads(cli_cleanup.stdout)
+        self.assertEqual("cleanup", cli_payload["next_run"]["decision"])
+        self.assertEqual("retry_create_once", cli_payload["cleanup_successor"]["action"])
+        self.assertEqual("unavailable", cli_payload["cleanup_successor"]["reason"])
+
+    def test_contract_mutation_removing_retry_cap_or_stop_pending_fails(self):
+        base_contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+
+        # Mutation 1: remove max_retries
+        mutated_missing_cap = json.loads(json.dumps(base_contract))
+        for case in mutated_missing_cap:
+            if case["id"] == "next_run_out_of_tolerance":
+                del case["max_retries"]
+        with self.assertRaisesRegex(ValueError, "max_retries"):
+            resolver.evaluate_cleanup_successor(
+                reason="out_of_tolerance",
+                cleanup_succeeded=True,
+                retry_count=0,
+                contract=mutated_missing_cap,
+            )
+
+        # Mutation 2: raise max_retries above bounded cap (1)
+        mutated_raised_cap = json.loads(json.dumps(base_contract))
+        for case in mutated_raised_cap:
+            if case["id"] == "next_run_unverifiable":
+                case["max_retries"] = 2
+        with self.assertRaisesRegex(ValueError, "max_retries"):
+            resolver.evaluate_cleanup_successor(
+                reason="unavailable",
+                cleanup_succeeded=True,
+                retry_count=0,
+                contract=mutated_raised_cap,
+            )
+
+        # Mutation 3: remove stop_pending successor on cleanup failure
+        mutated_missing_stop = json.loads(json.dumps(base_contract))
+        for case in mutated_missing_stop:
+            if case["id"] == "next_run_out_of_tolerance":
+                case["successor_on_cleanup_fail"] = "retry_forever"
+        with self.assertRaisesRegex(ValueError, "stop_pending"):
+            resolver.evaluate_cleanup_successor(
+                reason="out_of_tolerance",
+                cleanup_succeeded=False,
+                retry_count=0,
+                contract=mutated_missing_stop,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

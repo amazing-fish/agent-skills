@@ -1,0 +1,13 @@
+# Bootstrap Gemini PR Review for unconfigured repositories
+
+Load this reference when working in a user-owned repository where `.github/workflows/gemini-review.yml` is absent.
+
+## Onboarding Procedure
+
+1. **Detect missing setup early:** `scripts/inspect_repo_context.py` checks `.github/workflows/gemini-review.yml`, `.gemini/commands/repo-pr-review.toml`, and `GEMINI_API_KEY` availability (`configured`, `missing`, or `unknown_no_permission`).
+2. **Scaffold a dedicated setup PR deterministically:** When authorized to onboard an unconfigured user-owned repository, run `scripts/bootstrap_gemini_review.py --repo-dir <path> --check-secret` to copy the exact static assets:
+   - `assets/gemini-review.yml` → `.github/workflows/gemini-review.yml` (hardened workflow with pinned 40-char Action SHAs, `persist-credentials: false`, job-level `concurrency`, default model `gemini-4-hydrogen` with `modelConfigs.customAliases["gemini-4-hydrogen"]` setting `thinkingConfig.thinkingLevel: "MEDIUM"` while omitting legacy sampling parameters, `tools.core: ["mcp_github_*"]` scoped to `pull_request_read` / `pull_request_review_write` / `add_comment_to_pending_review`, triggers for `pull_request` `opened`/`ready_for_review` + `issue_comment` `/gemini review` or `@gemini-cli /review` + `workflow_dispatch`, graceful skip when `GEMINI_API_KEY` is missing on automatic PR open, and post-run `Verify review landed on PR`).
+   - `assets/repo-pr-review.toml` → `.gemini/commands/repo-pr-review.toml` (repository-owned custom review prompt reading `@{.gemini/context.json}`).
+   Never hand-write or paraphrase the pinned SHAs or JSON settings when `bootstrap_gemini_review.py` and `assets/` are present.
+3. **Manual `GEMINI_API_KEY` by default (never auto-provision or copy keys):** Do **not** automatically generate, reuse, copy across repositories, or commit `GEMINI_API_KEY` by default. If `GEMINI_API_KEY` is missing in `Repository Settings → Secrets and variables → Actions`, stop and instruct the user to add it manually (optionally overriding `GEMINI_MODEL`, which defaults to `gemini-4-hydrogen` at `MEDIUM` thinking level). Only run `gh secret set GEMINI_API_KEY` via stdin when the user explicitly provides a key or explicitly authorizes writing it for that specific repository—never print, log, or commit any secret value, and remind the user to rotate keys pasted in chat.
+4. **Verify and merge setup first:** Once `GEMINI_API_KEY` is configured, let the setup PR self-test `Gemini PR Review` (confirming a real non-`PENDING` review lands via `scripts/check_pr_review_state.py`), merge the setup PR into the default branch so `issue_comment` triggers become active, and then trigger `/gemini review` on any pre-existing open PRs.
