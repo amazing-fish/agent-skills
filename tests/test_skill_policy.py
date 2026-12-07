@@ -272,7 +272,7 @@ class SkillPolicyTests(unittest.TestCase):
         }
 
         expected_branch_policies = {
-            "Passed": ("configured AI reviewer checks (such as CodeRabbit)", "no actionable feedback"),
+            "Passed": ("configured AI reviewer checks (**Gemini PR Review**)", "no actionable feedback"),
             "In progress": ("do not nag or re-trigger the reviewer",),
             "Not triggered": (
                 "trigger only an explicitly configured active AI reviewer once",
@@ -315,8 +315,8 @@ class SkillPolicyTests(unittest.TestCase):
             if line.startswith("- 评审节拍：")
         )
         for required_summary in (
-            "6+4+2+8 分钟",
-            "第 6、10、12、20 分钟",
+            "3+3+4+5 分钟",
+            "第 3、6、10、15 分钟",
             "一次性定时器",
             "触发后刷新一次",
             "目标本地时间",
@@ -328,7 +328,7 @@ class SkillPolicyTests(unittest.TestCase):
             with self.subTest(required_summary=required_summary):
                 self.assertIn(required_summary, timer_summary)
 
-    def test_workflow_excludes_codex_and_requires_executor_and_ai_review(self):
+    def test_workflow_excludes_codex_and_coderabbit_and_requires_executor_and_gemini_review(self):
         workflow = (
             ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
         ).read_text(encoding="utf-8")
@@ -336,13 +336,18 @@ class SkillPolicyTests(unittest.TestCase):
         workflow_readme_section = readme.split("### execute-github-issue-pr-workflow", 1)[1].split("### ", 1)[0]
         self.assertNotIn("codex", workflow.lower())
         self.assertNotIn("codex", workflow_readme_section.lower())
+        self.assertNotIn("coderabbit", workflow.lower())
+        self.assertNotIn("coderabbit", workflow_readme_section.lower())
         for required_policy in (
             "执行者",
             "neon",
             "氖基米",
             "carbon",
             "碳基米",
-            "CodeRabbit",
+            "Gemini PR Review",
+            "/gemini review",
+            "gh run watch",
+            'state != "PENDING"',
         ):
             with self.subTest(required_policy=required_policy):
                 self.assertIn(required_policy, workflow)
