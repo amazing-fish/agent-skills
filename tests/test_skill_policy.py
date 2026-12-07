@@ -4,6 +4,26 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW_DIR = ROOT / "skills" / "execute-github-issue-pr-workflow"
+
+
+def _load_workflow_bundle():
+    skill = (WORKFLOW_DIR / "SKILL.md").read_text(encoding="utf-8")
+    refs = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted((WORKFLOW_DIR / "references").glob("*.md"))
+    }
+    assets = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted((WORKFLOW_DIR / "assets").glob("*"))
+    }
+    scripts = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted((WORKFLOW_DIR / "scripts").glob("*.py"))
+    }
+    combined_docs = "\n\n".join([skill, *refs.values()])
+    combined_all = "\n\n".join([combined_docs, *assets.values()])
+    return skill, refs, assets, scripts, combined_docs, combined_all
 
 
 def _routing_case_tuple(case):
@@ -90,10 +110,39 @@ class SkillPolicyTests(unittest.TestCase):
             with self.subTest(required_policy=required_policy):
                 self.assertIn(required_policy, skill)
 
+    def test_workflow_progressive_disclosure_and_scripts_wiring(self):
+        skill, refs, assets, scripts, _, _ = _load_workflow_bundle()
+        self.assertLess(len(skill.split()), 1600)
+        for ref_name in (
+            "references/goal-prompt-preflight.md",
+            "references/bootstrap-gemini-review.md",
+            "references/review-timer-protocol.md",
+            "references/review-timer-contract.json",
+        ):
+            with self.subTest(ref_name=ref_name):
+                self.assertIn(ref_name, skill)
+        self.assertIn("goal-prompt-preflight.md", refs)
+        self.assertIn("bootstrap-gemini-review.md", refs)
+        self.assertIn("review-timer-protocol.md", refs)
+        self.assertIn("gemini-review.yml", assets)
+        self.assertIn("repo-pr-review.toml", assets)
+        for script_name in (
+            "inspect_repo_context.py",
+            "bootstrap_gemini_review.py",
+            "check_pr_review_state.py",
+            "trigger_gemini_review.py",
+            "resolve_review_timer.py",
+            "gate_and_merge_pr.py",
+        ):
+            with self.subTest(script_name=script_name):
+                self.assertIn(script_name, scripts)
+                self.assertIn(f"scripts/{script_name}", skill)
+        self.assertNotIn("sync global installed skills", skill.lower())
+
     def test_goal_prompt_preflight_preserves_optional_authorization_and_fallback_boundaries(self):
-        skill = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        skill, refs, _, _, combined_docs, _ = _load_workflow_bundle()
+        self.assertIn("references/goal-prompt-preflight.md", skill)
+        preflight_doc = refs["goal-prompt-preflight.md"]
         for required_policy in (
             "Only enable this preflight when",
             "Skip this preflight for a simple, well-bounded Issue",
@@ -103,12 +152,11 @@ class SkillPolicyTests(unittest.TestCase):
             "single-Agent fallback",
         ):
             with self.subTest(required_policy=required_policy):
-                self.assertIn(required_policy, skill)
+                self.assertIn(required_policy, preflight_doc)
+                self.assertIn(required_policy, combined_docs)
 
     def test_goal_prompt_routing_contract_spans_workflow_optimizer_and_readme(self):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        skill, _, _, _, combined_docs, _ = _load_workflow_bundle()
         optimizer = (
             ROOT / "skills" / "optimize-prompt" / "SKILL.md"
         ).read_text(encoding="utf-8")
@@ -121,19 +169,20 @@ class SkillPolicyTests(unittest.TestCase):
 
         expected_cases = {case["id"]: _routing_case_tuple(case) for case in cases}
         observed_cases = _parse_routing_contract(
-            workflow,
+            combined_docs,
             optimizer,
             expected_cases.keys(),
         )
         self.assertEqual(expected_cases, observed_cases)
 
+        self.assertIn("goal-prompt preflight: used|skipped|fallback", skill)
         for required_policy in (
             "The parent workflow owns routing",
             "must not replace the workflow's final delivery",
             "emit `goal-prompt preflight:` followed by exactly one of `used`, `skipped`, or `fallback`",
         ):
             with self.subTest(workflow_policy=required_policy):
-                self.assertIn(required_policy, workflow)
+                self.assertIn(required_policy, combined_docs)
 
         for required_policy in (
             "Standalone invocation",
@@ -152,9 +201,8 @@ class SkillPolicyTests(unittest.TestCase):
                 self.assertIn(required_policy, readme)
 
     def test_goal_prompt_routing_contract_detects_outcome_reversals(self):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        _, refs, _, _, _, _ = _load_workflow_bundle()
+        preflight_doc = refs["goal-prompt-preflight.md"]
         optimizer = (
             ROOT / "skills" / "optimize-prompt" / "SKILL.md"
         ).read_text(encoding="utf-8")
@@ -171,8 +219,8 @@ class SkillPolicyTests(unittest.TestCase):
         )
         for original, replacement in mutations:
             with self.subTest(replacement=replacement):
-                mutated = workflow.replace(original, replacement, 1)
-                self.assertNotEqual(workflow, mutated)
+                mutated = preflight_doc.replace(original, replacement, 1)
+                self.assertNotEqual(preflight_doc, mutated)
                 self.assertNotEqual(
                     expected_cases,
                     _parse_routing_contract(
@@ -210,104 +258,81 @@ class SkillPolicyTests(unittest.TestCase):
         )
 
     def test_review_timer_contract_is_packaged_with_skill(self):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        contract_path = (
-            ROOT
-            / "skills"
-            / "execute-github-issue-pr-workflow"
-            / "references"
-            / "review-timer-contract.json"
-        )
-        cases = json.loads(
-            contract_path.read_text(encoding="utf-8")
-        )
+        skill, refs, _, _, combined_docs, _ = _load_workflow_bundle()
+        contract_path = WORKFLOW_DIR / "references" / "review-timer-contract.json"
+        cases = json.loads(contract_path.read_text(encoding="utf-8"))
         self.assertFalse(
-            (
-                ROOT / "tests" / "fixtures" / "review_timer_cases.json"
-            ).exists()
+            (ROOT / "tests" / "fixtures" / "review_timer_cases.json").exists()
         )
         self.assertEqual(len(cases), len({case["id"] for case in cases}))
         for case in cases:
             self.assertEqual(
-                {"id", "surface", "evidence", "schedule_basis", "outcome"},
+                {
+                    "id",
+                    "surface",
+                    "evidence",
+                    "schedule_basis",
+                    "outcome",
+                    "max_retries",
+                    "successor_on_cleanup_ok",
+                    "successor_on_cleanup_fail",
+                },
                 set(case),
             )
+        self.assertIn("[the review timer contract](references/review-timer-contract.json)", skill)
+        self.assertIn("[review-timer-protocol.md](references/review-timer-protocol.md)", skill)
+        timer_doc = refs["review-timer-protocol.md"]
         for required_policy in (
-            "[the review timer contract](references/review-timer-contract.json)",
-            "If this Skill contains `scripts/resolve_review_timer.py`, prefer it",
+            "scripts/resolve_review_timer.py",
+            "one bounded Stage 1 non-polling wait",
             "use a heartbeat attached to the current thread",
             "derive `BYHOUR`, `BYMINUTE`, `BYSECOND`, and `BYDAY` from `target_at_utc` in UTC",
             "Never copy the user's local wall-clock fields into the RRULE.",
-            "Do not fall back to local wall-clock fields",
+            "do not fall back to local wall-clock fields",
             "differs from `target_at_utc` by at most 60 seconds",
             "delete that exact timer immediately",
+            "max_retries = 1",
+            "stop_pending",
             "target local time, target time zone, and verified next run",
         ):
             with self.subTest(required_policy=required_policy):
-                self.assertIn(required_policy, workflow)
+                self.assertIn(required_policy, timer_doc)
+                self.assertIn(required_policy, combined_docs)
 
     def test_review_timer_summary_and_refresh_post_action_are_single_sourced(self):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        skill, refs, _, _, _, _ = _load_workflow_bundle()
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        review_cycle = workflow.split(
-            "For each new ready-for-review PR HEAD:",
-            1,
-        )[1].split("## Resolve findings", 1)[0]
+        review_section = skill.split("## Check AI Review efficiently", 1)[1].split(
+            "## Resolve findings", 1
+        )[0]
         branch_lines = {
             label: next(
                 line.strip()
-                for line in review_cycle.splitlines()
-                if line.strip().startswith(f"- **{label}:**")
+                for line in review_section.splitlines()
+                if f"**`{label}`" in line
             )
             for label in (
-                "Passed",
-                "In progress",
-                "Not triggered",
-                "Findings or failures",
+                "PASSED",
+                "IN_PROGRESS",
+                "NOT_TRIGGERED",
+                "HAS_FINDINGS",
             )
         }
 
         expected_branch_policies = {
-            "Passed": ("configured AI reviewer checks (**Gemini PR Review**)", "no actionable feedback"),
-            "In progress": ("do not nag or re-trigger the reviewer",),
-            "Not triggered": (
-                "trigger only an explicitly configured active AI reviewer once",
-                "return the comment or check URL",
-            ),
-            "Findings or failures": (
-                "bounded incremental review cap permits another round",
-                "fix in scope issues on the same branch",
-                "test, push",
-                "return the new commit URL",
-                "starting a fresh sequence only when a push creates a new HEAD",
-            ),
+            "PASSED": ("Stop waiting", "merge gating"),
+            "IN_PROGRESS": ("Do not re-trigger", "gh run watch"),
+            "NOT_TRIGGERED": ("Diagnose job logs", "trigger_gemini_review.py"),
+            "HAS_FINDINGS": ("2-incremental-round cap", "new HEAD"),
         }
         for label, required_fragments in expected_branch_policies.items():
             with self.subTest(branch=label):
                 for fragment in required_fragments:
                     self.assertIn(fragment, branch_lines[label])
-                for duplicated_post_action in (
-                    "one-shot timer",
-                    "review wait sequence",
-                ):
-                    self.assertNotIn(
-                        duplicated_post_action,
-                        branch_lines[label],
-                    )
+                self.assertNotIn("RRULE", branch_lines[label])
 
-        common_post_action = (
-            "After a pending classification, schedule only the next future stage "
-            "under the timer contract if one remains."
-        )
-        self.assertEqual(1, review_cycle.count(common_post_action))
-        self.assertGreater(
-            review_cycle.index(common_post_action),
-            max(review_cycle.index(line) for line in branch_lines.values()),
-        )
+        self.assertIn("references/review-timer-protocol.md", review_section)
+        self.assertIn("max_retries = 1", refs["review-timer-protocol.md"])
 
         timer_summary = next(
             line
@@ -322,6 +347,8 @@ class SkillPolicyTests(unittest.TestCase):
             "目标本地时间",
             "目标时区",
             "已核验 next run",
+            "cleanup_pending",
+            "单次有界 Stage 1",
             "[workflow Skill](skills/execute-github-issue-pr-workflow/SKILL.md)",
             "为事实来源",
         ):
@@ -329,15 +356,12 @@ class SkillPolicyTests(unittest.TestCase):
                 self.assertIn(required_summary, timer_summary)
 
     def test_workflow_excludes_codex_and_coderabbit_and_requires_executor_and_gemini_review(self):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        _, _, _, scripts, combined_docs, combined_all = _load_workflow_bundle()
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         workflow_readme_section = readme.split("### execute-github-issue-pr-workflow", 1)[1].split("### ", 1)[0]
-        self.assertNotIn("codex", workflow.lower())
-        self.assertNotIn("codex", workflow_readme_section.lower())
-        self.assertNotIn("coderabbit", workflow.lower())
-        self.assertNotIn("coderabbit", workflow_readme_section.lower())
+        for corpus in (combined_all, *scripts.values(), workflow_readme_section):
+            self.assertNotIn("codex", corpus.lower())
+            self.assertNotIn("coderabbit", corpus.lower())
         for required_policy in (
             "执行者",
             "neon",
@@ -355,18 +379,16 @@ class SkillPolicyTests(unittest.TestCase):
             'thinkingLevel: "MEDIUM"',
         ):
             with self.subTest(required_policy=required_policy):
-                self.assertIn(required_policy, workflow)
+                self.assertIn(required_policy, combined_all)
         self.assertIn("默认 `GEMINI_API_KEY` 非自动配置", workflow_readme_section)
         self.assertIn("gemini-4-hydrogen", workflow_readme_section)
 
     def test_workflow_drops_remote_github_actions_ci_and_verifies_locally(self):
         self.assertFalse((ROOT / ".github" / "workflows" / "tests.yml").exists())
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        skill, _, _, _, _, _ = _load_workflow_bundle()
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("does not rely on or require remote GitHub Actions CI", workflow)
-        self.assertNotIn("required CI checks", workflow)
+        self.assertIn("does not rely on or require remote GitHub Actions CI", skill)
+        self.assertNotIn("required CI checks", skill)
         self.assertIn("不依赖远端 GitHub Actions CI", readme)
         self.assertNotIn("GitHub Actions CI 强制执行", readme)
 
@@ -396,24 +418,25 @@ class SkillPolicyTests(unittest.TestCase):
     def test_workflow_enforces_first_principles_triage_and_bounded_incremental_rounds(
         self,
     ):
-        workflow = (
-            ROOT / "skills" / "execute-github-issue-pr-workflow" / "SKILL.md"
-        ).read_text(encoding="utf-8")
+        skill, _, _, _, _, _ = _load_workflow_bundle()
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        resolve_section = workflow.split("## Resolve findings", 1)[1].split(
+        resolve_section = skill.split("## Resolve findings", 1)[1].split(
             "## Gate merge or staging",
             1,
         )[0]
 
         for required_policy in (
             "first principles",
+            "0 Blocker/Critical/Major",
+            "cross-machine test flakiness",
             "Never silently dismiss security boundaries, data corruption, public-contract violations, or unverified Major/Critical findings.",
             "Piggyback only",
             "Dismiss with rationale",
-            "explicitly disclose dismissed low-risk items in the `report-for-human` report",
+            "explicitly disclose dismissed low-risk items in `report-for-human`",
             "at most 2 incremental review/fix rounds",
             "Hard-blocking residuals",
-            "verified public-contract violation, breaking regression, or unverified Critical/Major finding",
+            "verified or unverified `Critical`",
+            "unverified Major",
             "keep the blocking thread unresolved and the PR marked blocked",
             "Verified non-hard-blocking Major residuals",
             "new follow-up Issue",
@@ -424,11 +447,18 @@ class SkillPolicyTests(unittest.TestCase):
             with self.subTest(workflow_policy=required_policy):
                 self.assertIn(required_policy, resolve_section)
 
+        self.assertIn(
+            "Decouple independent low-risk gate-passed PRs from unrelated strategic/operational decisions",
+            skill,
+        )
+
         for required_readme in (
             "按第一性原理评估",
             "非阻塞 Minor/Nit",
             "最多执行 2 轮增量 Review",
             "新建独立跟踪 Issue",
+            "已验证或未验证 `Critical`",
+            "0 Blocker/Critical/Major",
         ):
             with self.subTest(readme_policy=required_readme):
                 self.assertIn(required_readme, readme)

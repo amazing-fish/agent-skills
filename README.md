@@ -56,14 +56,16 @@ skills/
 
 ### execute-github-issue-pr-workflow
 
-按受控闭环推进 GitHub Issue、实现、PR、Gemini PR Review 审查、评论修复、门禁校验、自动合入/人工审批和文档更新，并在协作产出中显式标注执行者身份（如 `neon` 调度器为 `氖基米`、`carbon` 调度器为 `碳基米`）。
+按受控闭环推进 GitHub Issue、实现、PR、Gemini PR Review 审查、评论修复、门禁校验、自动合入/人工审批和文档更新，并在协作产出中显式标注执行者身份（如 `neon` 调度器为 `氖基米`、`carbon` 调度器为 `碳基米`）。采用四层混合架构实现「确定性归代码、冷路径按需披露、红线与语义裁决留主控面」：
 
 - 定义：[skills/execute-github-issue-pr-workflow/SKILL.md](skills/execute-github-issue-pr-workflow/SKILL.md)
-- 默认模式（用户自有仓库）：当本地验证、Gemini PR Review 真实落地审查、零未解决线程、无中/高风险与合入前 SHA 预检等全部门禁通过后，无需额外人工授权即可直接合入当前 PR，并完成主干同步、Issue 收口与汇报；存在阻塞风险、冲突、外部上游或显式要求人工审批时停止交由人类裁决
+- 确定性脚本（`scripts/`，Python 3.12 标准库 + `git`/`gh` CLI）：`inspect_repo_context.py`（环境与所有权探测）、`bootstrap_gemini_review.py`（从 `assets/` 安装模板与只读密钥检查）、`check_pr_review_state.py`（防假阳性落地审查与 GraphQL 未解决线程分类）、`trigger_gemini_review.py`（首行 `/gemini review` 幂等触发）、`resolve_review_timer.py`（UTC 定时器、`--auto-stage` 与 `cleanup_pending` 后继裁决）和 `gate_and_merge_pr.py`（门禁预检、`--match-head-commit` 原子合入与 `--sync-local` 主干快进）
+- 静态模板与按需参考（`assets/` + `references/`）：`assets/gemini-review.yml` 与 `assets/repo-pr-review.toml` 作为接入唯一模板源；`references/goal-prompt-preflight.md`、`references/bootstrap-gemini-review.md`、`references/review-timer-protocol.md` 与 `references/review-timer-contract.json` 按需加载
+- 默认模式（用户自有仓库）：当本地验证、Gemini PR Review 真实落地审查、零未解决线程、无中/高风险与合入前 SHA 预检等全部门禁通过后，无需额外人工授权即可直接合入当前 PR，并完成主干同步、Issue 收口与汇报；低风险且门禁全过的 PR 不受同轮不相关战略/运营人类裁决阻塞；存在阻塞风险、冲突、外部上游或显式要求人工审批时停止交由人类裁决
 - 自动暂存模式：低风险 PR 保持未合并并继续推进，最终由人类统一决定方向
-- 评审节拍：优先通过后台 `gh run watch` 非轮询监控运行中的 `Gemini PR Review`，跨会话/心跳场景依次等待 3+3+4+5 分钟，累计第 3、6、10、15 分钟检查（覆盖 Gemini PR Review 工作流与真实非 `PENDING` 落地审查及未解决线程；首次开 PR 自动触发，增量提交后显式评论 `/gemini review` 触发；测试与校验在本地执行，不依赖远端 GitHub Actions CI）；每次只设一个一次性定时器，触发后刷新一次，完成即停止，第 15 分钟仍未完成则记录 pending。跨会话保留阶段和截止时间，并报告目标本地时间、目标时区和已核验 next run。完整规则以 [workflow Skill](skills/execute-github-issue-pr-workflow/SKILL.md) 为事实来源
-- 未配置仓库初始化流程：当用户自有仓库尚未配置 `.github/workflows/gemini-review.yml` 时，优先提交独立接入 PR（含加固工作流、默认模型 `gemini-4-hydrogen` + `thinkingLevel: MEDIUM`、自定义 `.gemini/commands/repo-pr-review.toml` 与后置落地校验）；**默认 `GEMINI_API_KEY` 非自动配置**（绝不自动跨仓库复用或写入密钥），默认提示用户在仓库 Secrets 手动配置，仅在用户显式提供或授权时通过 `gh secret set` 安全写入，待接入 PR 自测并合入主干后再评审其他 PR
-- 评审分诊与收敛上限：按第一性原理评估真实影响、根因代价与放行成本，严禁放行安全/数据损坏/公开契约/未验证 Major+ 缺陷；非阻塞 Minor/Nit 与少量低风险边缘问题无需建 Issue，留评说明理由后正常放行并在 `report-for-human` 中披露；同一 PR 首次审查后**最多执行 2 轮增量 Review**，达到上限后不再继续打补丁，仅对 **Major 级别**（及硬阻塞项）新建独立跟踪 Issue 承接并按风险推进合入门禁或交由人类决策
+- 评审节拍：优先通过后台 `gh run watch` 非轮询监控运行中的 `Gemini PR Review`；无原生心跳的云端环境允许单次有界 Stage 1（≤ 6 分钟）非轮询异步等待；跨会话/心跳场景依次等待 3+3+4+5 分钟，累计第 3、6、10、15 分钟检查（覆盖 Gemini PR Review 工作流与真实非 `PENDING` 落地审查及未解决线程；首次开 PR 自动触发，增量提交后显式评论 `/gemini review` 触发；测试与校验在本地执行，不依赖远端 GitHub Actions CI）；每次只设一个一次性定时器，触发后刷新一次，完成即停止，`cleanup_pending` 清理成功后至多重试创建 1 次、失败则立即转 `stop_pending`，第 15 分钟仍未完成则记录 pending。跨会话保留阶段和截止时间，并报告目标本地时间、目标时区和已核验 next run。完整规则以 [workflow Skill](skills/execute-github-issue-pr-workflow/SKILL.md) 为事实来源
+- 未配置仓库初始化流程：当用户自有仓库尚未配置 `.github/workflows/gemini-review.yml` 时，优先通过 `bootstrap_gemini_review.py` 提交独立接入 PR（含加固工作流、默认模型 `gemini-4-hydrogen` + `thinkingLevel: "MEDIUM"`、自定义 `.gemini/commands/repo-pr-review.toml` 与后置落地校验）；**默认 `GEMINI_API_KEY` 非自动配置**（绝不自动跨仓库复用或写入密钥），默认提示用户在仓库 Secrets 手动配置，仅在用户显式提供或授权时通过 `gh secret set` 安全写入，待接入 PR 自测并合入主干后再评审其他 PR
+- 评审分诊与收敛上限：按第一性原理评估真实影响、根因代价与放行成本，严禁放行安全/数据损坏/公开契约/未验证 Major+ 缺陷；`0 Blocker/Critical/Major` 时仅在 `Minor` 违反验收标准或导致跨机测试脆弱时才触发新提交，其余非阻塞 Minor/Nit 与少量低风险边缘问题无需建 Issue，留评说明理由后正常放行并在 `report-for-human` 中披露；同一 PR 首次审查后**最多执行 2 轮增量 Review**，达到上限后不再继续打补丁，已验证或未验证 `Critical` 与其他硬阻塞项保持阻塞并建追踪 Issue 升级裁决，已验证非硬阻塞 **Major 级别**残余项新建独立跟踪 Issue 承接并放行合入门禁
 
 ### douyin-video-analysis
 
@@ -92,6 +94,7 @@ skills/
 3. 修改过的外部文件应在 PR 中明确标注变更，不覆盖来源记录。
 4. 合入前检查 frontmatter、链接、敏感信息和生成物。
 5. PR 合入前必须在本地通过仓库策略测试（`python -m unittest discover -s tests`）与 `git diff --check`，不依赖远端 GitHub Actions CI。
+6. 本仓库 Skill 更新在 `main` 落地并快进同步后，需从已落地的 `main` 检出同步更新本地全局已安装 Skill 目录并校验一致。
 
 ## License
 
