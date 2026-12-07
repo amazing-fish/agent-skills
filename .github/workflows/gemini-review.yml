@@ -159,7 +159,7 @@ jobs:
         with:
           gemini_api_key: '${{ secrets.GEMINI_API_KEY }}'
           gemini_cli_version: '${{ vars.GEMINI_CLI_VERSION || ''latest'' }}'
-          gemini_model: '${{ vars.GEMINI_MODEL || '''' }}'
+          gemini_model: '${{ vars.GEMINI_MODEL || ''gemini-4-hydrogen'' }}'
           gemini_debug: '${{ fromJSON(vars.GEMINI_DEBUG || vars.ACTIONS_STEP_DEBUG || false) }}'
           upload_artifacts: '${{ vars.UPLOAD_ARTIFACTS || ''false'' }}'
           workflow_name: 'gemini-review'
@@ -168,6 +168,21 @@ jobs:
             {
               "model": {
                 "maxSessionTurns": 25
+              },
+              "modelConfigs": {
+                "customAliases": {
+                  "gemini-4-hydrogen": {
+                    "modelConfig": {
+                      "model": "gemini-4-hydrogen",
+                      "generateContentConfig": {
+                        "thinkingConfig": {
+                          "includeThoughts": true,
+                          "thinkingLevel": "MEDIUM"
+                        }
+                      }
+                    }
+                  }
+                }
               },
               "telemetry": {
                 "enabled": true,
@@ -217,6 +232,10 @@ jobs:
           GEMINI_SUMMARY: '${{ steps.gemini_pr_review.outputs.summary }}'
         run: |-
           set -euo pipefail
+          if [[ -f gemini-artifacts/stdout.log ]] && jq -e '.stats.models' gemini-artifacts/stdout.log >/dev/null 2>&1; then
+            served_models="$(jq -r '.stats.models | keys | join(", ")' gemini-artifacts/stdout.log)"
+            echo "Served Gemini model(s): ${served_models}"
+          fi
           landed_url="$(gh api --paginate "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and .state != "PENDING" and (.submitted_at // "") >= "'"${STARTED_AT}"'") | .html_url' | tail -n 1)"
           if [[ -z "${landed_url}" ]]; then

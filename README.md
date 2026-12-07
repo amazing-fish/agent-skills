@@ -62,7 +62,7 @@ skills/
 - 默认模式（用户自有仓库）：当本地验证、Gemini PR Review 真实落地审查、零未解决线程、无中/高风险与合入前 SHA 预检等全部门禁通过后，无需额外人工授权即可直接合入当前 PR，并完成主干同步、Issue 收口与汇报；存在阻塞风险、冲突、外部上游或显式要求人工审批时停止交由人类裁决
 - 自动暂存模式：低风险 PR 保持未合并并继续推进，最终由人类统一决定方向
 - 评审节拍：优先通过后台 `gh run watch` 非轮询监控运行中的 `Gemini PR Review`，跨会话/心跳场景依次等待 3+3+4+5 分钟，累计第 3、6、10、15 分钟检查（覆盖 Gemini PR Review 工作流与真实非 `PENDING` 落地审查及未解决线程；首次开 PR 自动触发，增量提交后显式评论 `/gemini review` 触发；测试与校验在本地执行，不依赖远端 GitHub Actions CI）；每次只设一个一次性定时器，触发后刷新一次，完成即停止，第 15 分钟仍未完成则记录 pending。跨会话保留阶段和截止时间，并报告目标本地时间、目标时区和已核验 next run。完整规则以 [workflow Skill](skills/execute-github-issue-pr-workflow/SKILL.md) 为事实来源
-- 未配置仓库初始化流程：当用户自有仓库尚未配置 `.github/workflows/gemini-review.yml` 时，优先提交独立接入 PR（含加固工作流、自定义 `.gemini/commands/repo-pr-review.toml` 与后置落地校验）；**默认 `GEMINI_API_KEY` 非自动配置**（绝不自动跨仓库复用或写入密钥），默认提示用户在仓库 Secrets 手动配置，仅在用户显式提供或授权时通过 `gh secret set` 安全写入，待接入 PR 自测并合入主干后再评审其他 PR
+- 未配置仓库初始化流程：当用户自有仓库尚未配置 `.github/workflows/gemini-review.yml` 时，优先提交独立接入 PR（含加固工作流、默认模型 `gemini-4-hydrogen` + `thinkingLevel: MEDIUM`、自定义 `.gemini/commands/repo-pr-review.toml` 与后置落地校验）；**默认 `GEMINI_API_KEY` 非自动配置**（绝不自动跨仓库复用或写入密钥），默认提示用户在仓库 Secrets 手动配置，仅在用户显式提供或授权时通过 `gh secret set` 安全写入，待接入 PR 自测并合入主干后再评审其他 PR
 - 评审分诊与收敛上限：按第一性原理评估真实影响、根因代价与放行成本，严禁放行安全/数据损坏/公开契约/未验证 Major+ 缺陷；非阻塞 Minor/Nit 与少量低风险边缘问题无需建 Issue，留评说明理由后正常放行并在 `report-for-human` 中披露；同一 PR 首次审查后**最多执行 2 轮增量 Review**，达到上限后不再继续打补丁，仅对 **Major 级别**（及硬阻塞项）新建独立跟踪 Issue 承接并按风险推进合入门禁或交由人类决策
 
 ### douyin-video-analysis
