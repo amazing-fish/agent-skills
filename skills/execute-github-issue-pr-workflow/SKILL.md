@@ -60,6 +60,17 @@ After creating each new PR, use the installed `report-for-human` skill to immedi
 
 Repositories use **Gemini PR Review** (via `.github/workflows/gemini-review.yml` powered by `google-github-actions/run-gemini-cli` and `GEMINI_API_KEY`) as the sole AI code reviewer alongside local verification (tests, lint, type/diff checks executed locally; this workflow does not rely on or require remote GitHub Actions CI for tests). Ignore any legacy third-party review apps that may still emit skipped or rate-limited notices. Track **Gemini PR Review** workflow runs, landed GitHub PR reviews, inline comments, and unresolved threads across the review wait cadence.
 
+### Bootstrap Gemini PR Review for unconfigured repositories
+
+When working in a user-owned repository that has not yet configured `.github/workflows/gemini-review.yml`:
+
+1. **Detect missing setup early:** during scope establishment (or before expecting AI review), inspect `.github/workflows/gemini-review.yml` (and check `gh secret list` where permitted to see whether `GEMINI_API_KEY` is already configured).
+2. **Scaffold a dedicated setup PR:** when `.github/workflows/gemini-review.yml` is absent and the user authorizes onboarding (or asks to run this workflow on an unconfigured user-owned repo), open a dedicated setup PR adding:
+   - a hardened `.github/workflows/gemini-review.yml` (pinned 40-char Action SHAs for `actions/checkout` and `google-github-actions/run-gemini-cli`, `persist-credentials: false`, job-level `concurrency`, `tools.core: ["mcp_github_*"]` with `github-mcp-server` scoped to `pull_request_read` / `pull_request_review_write` / `add_comment_to_pending_review`, `pull_request` `opened`/`ready_for_review` + `issue_comment` `/gemini review` or `@gemini-cli /review` + `workflow_dispatch`, graceful skip when `GEMINI_API_KEY` is missing on automatic PR open, and a post-run `Verify review landed on PR` check); and
+   - a repository-owned custom review prompt `.gemini/commands/repo-pr-review.toml` reading `@{.gemini/context.json}` so upstream action updates cannot overwrite the prompt.
+3. **Manual `GEMINI_API_KEY` by default (never auto-provision or copy keys):** do **not** automatically generate, reuse, copy across repositories, or commit `GEMINI_API_KEY` by default. If `GEMINI_API_KEY` is not yet configured in `Repository Settings → Secrets and variables → Actions`, stop and instruct the user to add it manually (optionally setting repository variable `GEMINI_MODEL`). Only run `gh secret set GEMINI_API_KEY` via stdin when the user explicitly provides a key or explicitly authorizes writing it for that specific repository—never print, log, or commit any secret value, and remind the user to rotate keys pasted in chat if appropriate.
+4. **Verify and merge setup first:** once `GEMINI_API_KEY` is present, let the setup PR self-test `Gemini PR Review` (verifying a real non-`PENDING` review lands), merge the setup PR into the default branch so `issue_comment` triggers become active, and then trigger `/gemini review` on any pre-existing open PRs.
+
 ### Trigger and verify Gemini PR Review
 
 1. **Automatic vs. manual triggers:**

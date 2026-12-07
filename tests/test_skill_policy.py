@@ -348,9 +348,13 @@ class SkillPolicyTests(unittest.TestCase):
             "/gemini review",
             "gh run watch",
             'state != "PENDING"',
+            "Bootstrap Gemini PR Review for unconfigured repositories",
+            "Manual `GEMINI_API_KEY` by default",
+            "Verify review landed on PR",
         ):
             with self.subTest(required_policy=required_policy):
                 self.assertIn(required_policy, workflow)
+        self.assertIn("默认 `GEMINI_API_KEY` 非自动配置", workflow_readme_section)
 
     def test_workflow_drops_remote_github_actions_ci_and_verifies_locally(self):
         self.assertFalse((ROOT / ".github" / "workflows" / "tests.yml").exists())
