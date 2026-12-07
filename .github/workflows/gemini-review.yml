@@ -135,7 +135,7 @@ jobs:
           ADDITIONAL_CONTEXT_INPUT: '${{ inputs.additional_context }}'
         run: |-
           set -euo pipefail
-          echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+          echo "started_at=$(date -u -d '30 seconds ago' +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
           mkdir -p .gemini
           ADDITIONAL_CONTEXT="${ADDITIONAL_CONTEXT_INPUT}"
           if [[ "${EVENT_NAME}" == "issue_comment" ]]; then

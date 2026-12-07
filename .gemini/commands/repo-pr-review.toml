@@ -34,8 +34,7 @@ Split `repository` on `/` into `owner` and `repo`, and use `pull_request_number`
 
 Call `pull_request_read` to inspect the pull request:
 - `method: "get"` — PR title, body, base/head refs, and metadata.
-- `method: "get_files"` — changed file list.
-- `method: "get_diff"` — unified diff with line numbers.
+- `method: "get_diff"` — unified diff with line numbers and modified files list.
 
 If `additional_context` is non-empty, prioritize those focus areas while still performing a complete review.
 
