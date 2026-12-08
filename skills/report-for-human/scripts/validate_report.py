@@ -776,7 +776,9 @@ _CONCISE_BUDGETS: Dict[str, int] = {
 }
 _CLAUSE_SPLIT_RE = re.compile(r"[,，。；;！？!?\n]+")
 _RAW_ANCHOR_RE = re.compile(r"#(?:issuecomment|discussion_r)-\d+|#discussion_r\d+", re.IGNORECASE)
-_CHAINED_CLI_FLAGS_RE = re.compile(r"(?:^|\s)--[a-zA-Z0-9][a-zA-Z0-9-]*(?:\s+[^\s]+)?\s+--[a-zA-Z0-9][a-zA-Z0-9-]*")
+_CHAINED_CLI_FLAGS_RE = re.compile(
+    r"(?:^|\s)--[a-zA-Z0-9][a-zA-Z0-9-]*(?:=[^\s]+)?(?:\s+[^\s]+)?\s+--[a-zA-Z0-9][a-zA-Z0-9-]*"
+)
 
 
 def _normalize_clause(text: str) -> str:

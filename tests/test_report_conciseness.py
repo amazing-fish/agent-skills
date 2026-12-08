@@ -85,6 +85,13 @@ class ReportConcisenessTests(unittest.TestCase):
             warnings,
         )
 
+        eq_noisy = copy.deepcopy(data)
+        eq_noisy["gaps"][0]["blocker"] = "执行 --mode=handoff --strict-concise=true 失败"
+        eq_html = render_report.render_report(eq_noisy, "briefing")
+        eq_errors, eq_warnings = validate_report.validate_html(eq_html, expected_mode="briefing")
+        self.assertEqual(eq_errors, [])
+        self.assertTrue(any("[通俗表达]" in w and "连续CLI参数" in w for w in eq_warnings), eq_warnings)
+
     def test_clean_handoff_conflict_banner_renders_compact_strip_and_cli_strict_flag(self):
         data = self._load_example("handoff")
         data["conflicts"] = {"has_conflicts": False, "summary": "无合并冲突，审查已全部通过。", "items": []}
