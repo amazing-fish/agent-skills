@@ -33,9 +33,10 @@ description: >-
 5. **零外部资源 + 降级复制**：纯内联原生 CSS（`prefers-color-scheme: dark` 与 `@media print`），严禁 `http(s)://` 或协议相对 `//` 外部样式/脚本/SVG 资源；复制需兼容 `clipboard.writeText` 与 `textarea` 降级且不虚报成功。
 6. **版本水印**：`<footer>` 必须包含 `report-for-human@v2.1.0`。
 
-## 3. 面向人类决策的通俗汇报风格与图片回传边界
+## 3. 面向人类决策的简明风格、MECE 零复读与图片边界
 
-- **先结论、讲人话、去技术黑话**：标题、3-Step、KPI、PR 摘要、行为变化与判据正文一律面向决策者写作，直出结论（如 `建议合入`）、使用者可感知的体验变化、收益与代价、设计取舍及核验局限；**避免**在主文案中堆砌内部函数名、正则表达式、哨兵标识、CLI 参数、原始评论编号或测试命令流水账，精确的 Commit / Compare / 审查记录统一收纳为可点击证据链接。
+- **先结论、讲人话、去技术黑话**：标题、3-Step、KPI、PR 摘要、行为变化与判据正文一律面向决策者写作，直出结论（如 `建议合入`）、使用者可感知的体验变化、收益与代价、设计取舍及核验局限；**严禁**在首屏决策文案中堆砌代码块、原始评论锚点（`#issuecomment-*`）、连续 CLI 参数串或测试命令流水账，精确命令隔离至 Tab 3 Prompt，详细清单收纳至可点击证据链接或 Mode C `inventory.details`。
+- **30 秒决策预算（MECE 零复读）**：`steps` 只交代顺序与依赖、`kpis` 只给硬数字跃迁、`prs`/`gaps` 只写可见变化或根因、`criteria` 只写裁定口径与下一步唯一动作，禁止同一段话跨区复制粘贴；Mode B 无冲突时限 1 句收口。建议长度上限：`report_subtitle ≤ 100`、`steps.description ≤ 85`、`kpis.subtext ≤ 55`、`prs.summary ≤ 110`、`criteria`/`gaps` 单维度 `≤ 120` 字（超限或跨区复读将由 `validate_report.py` 发出告警，可用 `--strict-concise` 严控）。
 - **回传约束按需可选**：`prompt.zero_artifact_constraint` 为可选字段；默认不注入强制红条，仅在需要时简单提醒工作机不要上传/回传图片或截图即可，不强加额外脱敏条款。
 
 - 核验真实 `base_sha` / `head_sha`、状态与证据时间；按 [PR 审查规则](references/pr-review.md) 与 [证据边界](references/evidence.md) 区分真实行为、推断与缺口；复杂分支可用只读独立审查，不提供预期结论。

@@ -584,7 +584,11 @@ class StructureInspector(HTMLParser):
         self.other_placeholders.extend(PLACEHOLDER_RE.findall(data))
 
 
-def validate_html(html_text: str, expected_mode: Optional[str] = None) -> Tuple[List[str], List[str]]:
+def validate_html(
+    html_text: str,
+    expected_mode: Optional[str] = None,
+    strict_concise: bool = False,
+) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
 
@@ -751,13 +755,144 @@ def validate_html(html_text: str, expected_mode: Optional[str] = None) -> Tuple[
         sample = ", ".join(inspector.external_links_missing_attrs[:3])
         errors.append(f"存在 {len(inspector.external_links_missing_attrs)} 个外链缺少 target=\"_blank\" rel=\"noopener noreferrer\"（如: {sample}）")
 
+    if isinstance(parsed_data, dict):
+        concise_findings = _check_decision_conciseness(parsed_data, mode)
+        if strict_concise:
+            errors.extend(concise_findings)
+        else:
+            warnings.extend(concise_findings)
+
     return errors, warnings
+
+
+_CONCISE_BUDGETS: Dict[str, int] = {
+    "meta.report_subtitle": 100,
+    "steps.description": 85,
+    "kpis.subtext": 55,
+    "conflicts.clean_summary": 110,
+    "prs.summary": 110,
+    "criteria.field": 120,
+    "gaps.field": 120,
+}
+_CLAUSE_SPLIT_RE = re.compile(r"[,，。；;！？!?\n]+")
+_RAW_ANCHOR_RE = re.compile(r"#(?:issuecomment|discussion_r)-\d+|#discussion_r\d+", re.IGNORECASE)
+_CHAINED_CLI_FLAGS_RE = re.compile(
+    r"(?:^|\s)--[a-zA-Z0-9][a-zA-Z0-9-]*(?:=[^\s]+)?(?:\s+[^\s]+)?\s+--[a-zA-Z0-9][a-zA-Z0-9-]*"
+)
+
+
+def _normalize_clause(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip(" ,，:：()（）[]【】")
+
+
+def _check_decision_conciseness(parsed_data: Dict[str, Any], mode: Optional[str]) -> List[str]:
+    """Emit advisory conciseness diagnostics on top-level decision prose (excluding Tab 3 prompt & Mode C inventory.details)."""
+    findings: List[str] = []
+    # (section, field_path, text, max_chars_or_None)
+    entries: List[Tuple[str, str, str, Optional[int]]] = []
+
+    meta = parsed_data.get("meta")
+    if isinstance(meta, dict):
+        subtitle = str(meta.get("report_subtitle") or "").strip()
+        if subtitle:
+            entries.append(("meta", "meta.report_subtitle", subtitle, _CONCISE_BUDGETS["meta.report_subtitle"]))
+
+    for idx, step in enumerate(parsed_data.get("steps") or [], start=1):
+        if isinstance(step, dict):
+            desc = str(step.get("description") or "").strip()
+            if desc:
+                entries.append(("steps", f"steps[{idx}].description", desc, _CONCISE_BUDGETS["steps.description"]))
+
+    for idx, kpi in enumerate(parsed_data.get("kpis") or [], start=1):
+        if isinstance(kpi, dict):
+            sub = str(kpi.get("subtext") or "").strip()
+            if sub:
+                entries.append(("kpis", f"kpis[{idx}].subtext", sub, _CONCISE_BUDGETS["kpis.subtext"]))
+
+    if mode == "handoff" and isinstance(parsed_data.get("conflicts"), dict):
+        conflicts = parsed_data["conflicts"]
+        summary = str(conflicts.get("summary") or "").strip()
+        if summary:
+            limit = None if conflicts.get("has_conflicts") else _CONCISE_BUDGETS["conflicts.clean_summary"]
+            entries.append(("conflicts", "conflicts.summary", summary, limit))
+
+    for idx, pr in enumerate(parsed_data.get("prs") or [], start=1):
+        if isinstance(pr, dict):
+            summary = str(pr.get("summary") or "").strip()
+            if summary:
+                entries.append(("prs", f"prs[{idx}].summary", summary, _CONCISE_BUDGETS["prs.summary"]))
+
+    for idx, crit in enumerate(parsed_data.get("criteria") or [], start=1):
+        if isinstance(crit, dict):
+            for field in ("target_and_status", "ruling", "unlock_and_blockers"):
+                val = str(crit.get(field) or "").strip()
+                if val:
+                    entries.append(("criteria", f"criteria[{idx}].{field}", val, _CONCISE_BUDGETS["criteria.field"]))
+
+    for idx, gap in enumerate(parsed_data.get("gaps") or [], start=1):
+        if isinstance(gap, dict):
+            for field in ("current_state", "target_design", "blocker"):
+                val = str(gap.get(field) or "").strip()
+                if val:
+                    entries.append(("gaps", f"gaps[{idx}].{field}", val, _CONCISE_BUDGETS["gaps.field"]))
+
+    # 1. Field length budget checks
+    over_budget: List[str] = []
+    for _section, field_path, text, limit in entries:
+        if limit is not None and len(text) > limit:
+            over_budget.append(f"{field_path}({len(text)}>{limit})")
+    if over_budget:
+        sample = ", ".join(over_budget[:5])
+        extra = f" 等 {len(over_budget)} 处" if len(over_budget) > 5 else ""
+        findings.append(f"[简明度] 首屏决策字段超建议字数预算: {sample}{extra}；请压缩为「结论+数字+下一步」短句")
+
+    # 2. Cross-section MECE verbatim clause duplication
+    clause_sections: Dict[str, List[str]] = {}
+    for section, _field_path, text, _limit in entries:
+        for raw_clause in _CLAUSE_SPLIT_RE.split(text):
+            norm = _normalize_clause(raw_clause)
+            if len(norm) >= 24:
+                sec_list = clause_sections.setdefault(norm, [])
+                if section not in sec_list:
+                    sec_list.append(section)
+    duplicates = [(clause, secs) for clause, secs in clause_sections.items() if len(secs) >= 2]
+    if duplicates:
+        clause, secs = duplicates[0]
+        preview = clause[:28] + ("…" if len(clause) > 28 else "")
+        findings.append(
+            f"[MECE去重] 检测到 {len(duplicates)} 处长句跨区原样复读（如 {'/'.join(secs)}: 「{preview}」），请各区只保留单一职责"
+        )
+
+    # 3. Technical noise leakage in top-level decision prose
+    noise_hits: List[str] = []
+    for _section, field_path, text, _limit in entries:
+        reasons: List[str] = []
+        if "```" in text:
+            reasons.append("代码块")
+        if _RAW_ANCHOR_RE.search(text):
+            reasons.append("原始评论锚点")
+        if _CHAINED_CLI_FLAGS_RE.search(text):
+            reasons.append("连续CLI参数")
+        if reasons:
+            noise_hits.append(f"{field_path}({'/'.join(reasons)})")
+    if noise_hits:
+        sample = ", ".join(noise_hits[:4])
+        findings.append(
+            f"[通俗表达] 首屏决策文案含技术噪声: {sample}；请将命令移入 Tab 3 Prompt，证据改为外链"
+        )
+
+    return findings
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate a report-for-human@v2.1.0 HTML report.")
     parser.add_argument("html_file", help="Path to generated HTML file")
     parser.add_argument("--mode", choices=["approval", "handoff", "briefing"], default=None, help="Expected report mode")
+    parser.add_argument(
+        "--strict-concise",
+        action="store_true",
+        help="Treat decision-conciseness / MECE / technical-noise warnings as validation errors",
+    )
     args = parser.parse_args()
 
     path = Path(args.html_file)
@@ -766,7 +901,7 @@ def main() -> int:
         return 2
 
     html_text = path.read_text(encoding="utf-8")
-    errors, warnings = validate_html(html_text, expected_mode=args.mode)
+    errors, warnings = validate_html(html_text, expected_mode=args.mode, strict_concise=args.strict_concise)
 
     for w in warnings:
         print(f"[WARN]  {w}")

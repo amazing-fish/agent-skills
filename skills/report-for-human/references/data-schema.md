@@ -43,7 +43,7 @@
 - **确定性命令行**：
   ```bash
   python <skill-root>/scripts/render_report.py --mode <approval|handoff|briefing> --input <data.json> --output <report.html>
-  python <skill-root>/scripts/validate_report.py <report.html> --mode <approval|handoff|briefing>
+  python <skill-root>/scripts/validate_report.py <report.html> --mode <approval|handoff|briefing> [--strict-concise]
   ```
 
-- **通俗决策表达**：所有首屏与正文文案（标题、步骤、KPI、摘要、行为差异、判据）应直接面向人类决策者，避免堆砌内部函数名、正则、CLI 标志或原始评论 ID；技术证据通过固定 Commit/PR 链接按需展开。
+- **通俗决策表达与 MECE 简明预算**：所有首屏与决策正文（`meta.report_subtitle`、`steps`、`kpis`、`conflicts`、`prs[].summary`、`criteria`、`gaps`）须直接面向人类决策者，严禁跨区复读相同长句或夹杂代码块、原始评论锚点（`#issuecomment-*`）与连续 CLI 参数串（可执行命令仅放 Tab 3 `prompt`）。`validate_report.py` 会自动对超长决策字段（`subtitle > 100`、`steps.description > 85`、`kpis.subtext > 55`、`prs.summary > 110`、无冲突 `conflicts.summary > 110`、`criteria`/`gaps` 单维度 `> 120`）、跨区复读与首屏技术噪声给出告警；传入 `--strict-concise` 时将其视为阻断错误。

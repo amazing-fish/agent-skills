@@ -674,6 +674,13 @@ def render_handoff_conflict_banner(conflicts: Dict[str, Any]) -> str:
     has_conflicts = bool(conflicts.get("has_conflicts", False))
     items = conflicts.get("items") or []
     summary = conflicts.get("summary") or ("本轮合入无冲突，全部干净合入主干。" if not has_conflicts else "本轮合入过程中遇到并已解决以下冲突：")
+    if not has_conflicts and not items:
+        return (
+            '<section class="conflict-banner is-clean is-compact" id="conflict-banner" data-rfh-role="conflict-banner">'
+            f'  <span class="conflict-badge">零冲突</span>'
+            f'  <span class="conflict-inline-summary">{esc(summary)}</span>'
+            '</section>'
+        )
     cls = "conflict-banner" if has_conflicts else "conflict-banner is-clean"
     title = "冲突解决高亮说明（已落盘核验）" if has_conflicts else "合入冲突核验：零冲突干净合入"
     list_html = ""
