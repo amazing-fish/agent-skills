@@ -1,0 +1,4 @@
+interface:
+  display_name: "Work Machine Bridge"
+  short_description: "Bridge strong main agent with isolated work-machine agent"
+  default_prompt: "Use $work-machine-bridge to align intent, craft bounded work-machine prompts, audit returned packages, and deliver concise decision briefings."

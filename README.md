@@ -86,6 +86,13 @@ skills/
 - 边界：只负责数据获取，不做摘要、分类、解释或知识库归档
 - 运行时：Python 3.12、`requests` 和 `lxml`；不使用浏览器自动化
 
+### work-machine-bridge
+
+打通强推理主 Agent 与内网/隔离弱工作机 Agent 的受控协同闭环：结合 `/grill-me` 决策树追问对齐人类意图，按任务适配度与上下文状态路由单代理/并行子代理/智能体团队及 `【续跑指令】`/`【新开会话】`，通过离线同层闸门与受控波次推进取证、交付与本地技能重构，并输出克制客观、结果先行的决策汇报。
+
+- 定义：[skills/work-machine-bridge/SKILL.md](skills/work-machine-bridge/SKILL.md)
+- 参考：[references/prompt-patterns.md](skills/work-machine-bridge/references/prompt-patterns.md) · [references/briefing-templates.md](skills/work-machine-bridge/references/briefing-templates.md)
+- 四项 P0/P1 实战护栏：步数与体量预算防拖慢（改造 `≤3–5` 文件/子阶段、快查显式调用上限、禁无界递归）、真实取材离线夹具与语义 ID/结构键锚定、静态 Schema 删减前必核历史运行实证与离线测试端口硬隔离、以及长链路单入口编排范式与慢会话四互斥桶溯源变体
 
 ## 管理约定
 
